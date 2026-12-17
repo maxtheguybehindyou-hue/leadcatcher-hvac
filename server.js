@@ -1,0 +1,846 @@
+'use strict';
+
+/*
+ * LeadCatcher for HVAC shops
+ * - Website chat widget (one-line embed per shop)
+ * - Missed-call text-back + AI SMS replies (Twilio)
+ * - Dashboard, demo website, and install page
+ * Zero npm dependencies. Run: node server.js
+ */
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = Number(process.env.PORT || 3000);
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const DB_FILE = path.join(DATA_DIR, 'db.json');
+
+const TWILIO_SID = process.env.TWILIO_ACCOUNT_SID || '';
+const TWILIO_TOKEN = process.env.TWILIO_AUTH_TOKEN || '';
+const AI_KEY = process.env.AI_API_KEY || '';
+const AI_BASE = (process.env.AI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+const AI_MODEL = process.env.AI_MODEL || 'gpt-4o-mini';
+const DASH_KEY = process.env.DASHBOARD_KEY || '';
+const BASE_URL = (process.env.BASE_URL || '').replace(/\/+$/, '');
+const TWILIO_VALIDATE = process.env.TWILIO_VALIDATE !== 'false';
+
+const DEFAULT_TEXTBACK = "Hi, this is {shop}. Sorry we missed your call! Reply here and we'll help you get booked in. Reply STOP to opt out.";
+const DEFAULT_EMERGENCY = "That sounds like an emergency. Please leave the building and call 911 or your gas utility right now. I am alerting {shop} now.";
+const DEFAULT_GREETING = 'Hi! I am the virtual assistant for {shop}. How can we help you today?';
+const DEFAULT_COLOR = '#0b5cab';
+const STOP_WORDS = new Set(['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT']);
+const STATUSES = new Set(['new', 'contacted', 'booked', 'lost']);
+
+// ---------------------------------------------------------------- storage
+
+function freshDb() {
+  const now = new Date().toISOString();
+  return {
+    shops: [
+      {
+        id: 'demo-shop',
+        name: 'North Island Heating (Demo)',
+        city: 'Comox Valley',
+        phone: '(250) 555-0142',
+        twilioNumber: '',
+        alertNumber: '',
+        hours: 'Mon-Fri 7am-4pm',
+        services: 'Heat pumps, furnaces, air conditioning, gas fireplaces',
+        textBack: DEFAULT_TEXTBACK,
+        emergency: DEFAULT_EMERGENCY,
+        greeting: DEFAULT_GREETING,
+        color: DEFAULT_COLOR,
+        demo: true,
+        createdAt: now,
+      },
+    ],
+    leads: [],
+    messages: [],
+  };
+}
+
+let db;
+function loadDb() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (fs.existsSync(DB_FILE)) {
+    try {
+      db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+      if (!Array.isArray(db.shops)) db.shops = [];
+      if (!Array.isArray(db.leads)) db.leads = [];
+      if (!Array.isArray(db.messages)) db.messages = [];
+    } catch (e) {
+      console.error('Could not read data file, starting fresh:', e.message);
+      db = freshDb();
+      saveDb();
+    }
+  } else {
+    db = freshDb();
+    saveDb();
+  }
+}
+function saveDb() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmp = DB_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
+  fs.renameSync(tmp, DB_FILE);
+}
+
+// ---------------------------------------------------------------- helpers
+
+function uid(prefix) {
+  return prefix + '_' + crypto.randomBytes(6).toString('hex');
+}
+function nowIso() {
+  return new Date().toISOString();
+}
+function normalizePhone(raw) {
+  let s = String(raw || '').trim();
+  let d = s.replace(/[^\d+]/g, '');
+  if (d.startsWith('+')) return '+' + d.slice(1).replace(/\D/g, '');
+  d = d.replace(/\D/g, '');
+  if (d.length === 10) return '+1' + d;
+  if (d.length === 11 && d.startsWith('1')) return '+' + d;
+  return '+' + d;
+}
+function digitsOnly(s) {
+  return String(s || '').replace(/\D/g, '');
+}
+function escapeXml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+function renderTemplate(tpl, shop) {
+  return String(tpl || '')
+    .replace(/\{shop\}/g, shop.name || 'our team')
+    .replace(/\{hours\}/g, shop.hours || '')
+    .replace(/\{city\}/g, shop.city || '')
+    .replace(/\{phone\}/g, shop.phone || '');
+}
+function publicShop(shop) {
+  return {
+    id: shop.id,
+    name: shop.name,
+    city: shop.city,
+    phone: shop.phone,
+    hours: shop.hours,
+    services: shop.services,
+    twilioNumber: shop.twilioNumber,
+    alertNumber: shop.alertNumber,
+    textBack: shop.textBack,
+    emergency: shop.emergency,
+    greeting: shop.greeting,
+    color: shop.color,
+    demo: !!shop.demo,
+    createdAt: shop.createdAt,
+  };
+}
+function widgetConfig(shop) {
+  let color = String(shop.color || DEFAULT_COLOR);
+  if (!/^#[0-9a-fA-F]{3,8}$/.test(color)) color = DEFAULT_COLOR;
+  return {
+    id: shop.id,
+    name: shop.name,
+    city: shop.city,
+    phone: shop.phone,
+    hours: shop.hours,
+    greeting: renderTemplate(shop.greeting || DEFAULT_GREETING, shop),
+    color,
+  };
+}
+function cleanStr(v, max) {
+  return String(v == null ? '' : v).trim().slice(0, max);
+}
+function shopFromBody(body, base) {
+  const b = body || {};
+  return Object.assign({}, base, {
+    name: cleanStr(b.name, 100) || base.name || 'New HVAC Shop',
+    city: cleanStr(b.city, 80),
+    phone: cleanStr(b.phone, 40),
+    twilioNumber: cleanStr(b.twilioNumber, 40),
+    alertNumber: cleanStr(b.alertNumber, 40),
+    hours: cleanStr(b.hours, 160),
+    services: cleanStr(b.services, 400),
+    textBack: cleanStr(b.textBack, 500) || DEFAULT_TEXTBACK,
+    emergency: cleanStr(b.emergency, 500) || DEFAULT_EMERGENCY,
+    greeting: cleanStr(b.greeting, 300) || DEFAULT_GREETING,
+    color: cleanStr(b.color, 20) || DEFAULT_COLOR,
+  });
+}
+
+// ---------------------------------------------------------------- messaging
+
+async function sendSms(shop, to, body, live) {
+  if (!to) return { ok: false, skipped: true };
+  if (!live) {
+    console.log('[demo SMS -> ' + to + '] ' + body);
+    return { ok: true, simulated: true };
+  }
+  if (!TWILIO_SID || !TWILIO_TOKEN || !shop.twilioNumber) {
+    console.error('Cannot send SMS: Twilio env vars or shop Twilio number missing');
+    return { ok: false, error: 'not configured' };
+  }
+  try {
+    const form = new URLSearchParams({ To: to, From: shop.twilioNumber, Body: body });
+    const res = await fetch('https://api.twilio.com/2010-04-01/Accounts/' + TWILIO_SID + '/Messages.json', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Basic ' + Buffer.from(TWILIO_SID + ':' + TWILIO_TOKEN).toString('base64'),
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: form.toString(),
+    });
+    if (!res.ok) {
+      console.error('Twilio send failed', res.status, await res.text());
+      return { ok: false };
+    }
+    return { ok: true };
+  } catch (e) {
+    console.error('Twilio send error', e.message);
+    return { ok: false };
+  }
+}
+
+function addMessage(lead, direction, body, kind) {
+  const msg = {
+    id: uid('m'),
+    shopId: lead.shopId,
+    leadId: lead.id,
+    direction: direction,
+    body: String(body || ''),
+    kind: kind || (direction === 'in' ? 'customer' : 'reply'),
+    createdAt: nowIso(),
+  };
+  db.messages.push(msg);
+  return msg;
+}
+
+function findLead(shopId, phone) {
+  return db.leads.find((l) => l.shopId === shopId && l.phone === phone) || null;
+}
+
+function getOrCreateLead(shop, phone, source, channel) {
+  let lead = findLead(shop.id, phone);
+  if (!lead) {
+    const now = nowIso();
+    lead = {
+      id: uid('lead'),
+      shopId: shop.id,
+      phone: phone,
+      name: '',
+      address: '',
+      issue: '',
+      urgent: false,
+      status: 'new',
+      source: source || 'sms',
+      channel: channel || 'sms',
+      missedCall: false,
+      optOut: false,
+      alerted: false,
+      done: false,
+      stage: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.leads.push(lead);
+  }
+  return lead;
+}
+
+function isEmergencyText(text) {
+  return /(gas\s*leak|smell(s|ing)?\s+(like\s+)?gas|gas\s+smell|carbon\s+monoxide|\bco\s+(alarm|detector)\b|smoke\s+(coming|from)|on\s+fire|\bfire\b|can'?t\s+breathe|no\s+heat.{0,30}(baby|infant|elderly|newborn))/i.test(String(text || ''));
+}
+
+async function alertOwner(shop, lead) {
+  if (lead.alerted) return;
+  lead.alerted = true;
+  if (!shop.alertNumber) return;
+  const text = 'New lead for ' + shop.name + ' (' + (lead.channel === 'webchat' ? 'website chat' : 'missed call') + '): ' +
+    (lead.name || 'No name') + ' | ' + (lead.issue || 'No issue') + ' | ' + (lead.address || 'No address') +
+    ' | Phone: ' + (lead.phone || 'not given') + (lead.urgent ? ' | URGENT' : '');
+  addMessage(lead, 'alert', text, 'alert');
+  await sendSms(shop, shop.alertNumber, text, true);
+}
+
+async function handleMissedCall(shop, rawFrom, live) {
+  const phone = normalizePhone(rawFrom);
+  if (digitsOnly(phone).length < 7) return null;
+  const lead = getOrCreateLead(shop, phone, 'missed-call', 'sms');
+  lead.missedCall = true;
+  lead.updatedAt = nowIso();
+  const ms = Date.now();
+  if (!lead.optOut && (!lead.lastTextBackAt || ms - lead.lastTextBackAt > 120000)) {
+    lead.lastTextBackAt = ms;
+    const body = renderTemplate(shop.textBack || DEFAULT_TEXTBACK, shop);
+    addMessage(lead, 'out', body, 'textback');
+    await sendSms(shop, phone, body, live);
+  }
+  saveDb();
+  return lead;
+}
+
+// ---------------------------------------------------------------- AI
+
+function applyAiResult(lead, r) {
+  if (r.name && !lead.name) lead.name = cleanStr(r.name, 80);
+  if (r.address && !lead.address) lead.address = cleanStr(r.address, 200);
+  if (r.issue && !lead.issue) lead.issue = cleanStr(r.issue, 300);
+  if (r.phone && !lead.phone && digitsOnly(r.phone).length >= 7) {
+    lead.phone = normalizePhone(r.phone);
+  }
+  if (r.urgent === true) lead.urgent = true;
+  if (r.done === true) lead.done = true;
+}
+
+function parseAiJson(text) {
+  if (!text) return null;
+  const start = String(text).indexOf('{');
+  const end = String(text).lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  try {
+    const obj = JSON.parse(String(text).slice(start, end + 1));
+    if (!obj || typeof obj.reply !== 'string') return null;
+    return obj;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function askAi(shop, lead, channel, body, history) {
+  const system = [
+    'You are the ' + (channel === 'webchat' ? 'website chat' : 'SMS text') + ' assistant for ' + shop.name + ', an HVAC company in ' + (shop.city || 'the local area') + '.',
+    'Business hours: ' + (shop.hours || 'not set') + '.',
+    'Services: ' + (shop.services || 'heating and cooling') + '.',
+    'Known caller details: name="' + (lead.name || '') + '", phone="' + (lead.phone || '') + '", address="' + (lead.address || '') + '", issue="' + (lead.issue || '') + '", urgent=' + (!!lead.urgent) + ', done=' + (!!lead.done) + '.',
+    'Your job: collect the caller\'s name, phone number (website chat only, if not known), service address, what they need, and whether it is urgent.',
+    'Ask for one missing item per reply. Keep replies under 35 words. Use plain text. No emojis. No prices. Do not promise exact appointment times.',
+    'If the caller mentions a gas smell, carbon monoxide alarm, smoke, or fire: set urgent true and tell them to leave the building and call 911 or their gas utility right now.',
+    'When you have name, issue, address, and phone, set done true and tell them the team will contact them to confirm.',
+    'If done is already true, answer briefly and remind them the team will follow up.',
+    'Return ONLY valid JSON in this exact shape: {"reply":"...","name":"","phone":"","address":"","issue":"","urgent":false,"done":false}',
+    'Use empty strings for fields you do not know. Never invent details the caller did not give.',
+  ].join('\n');
+  const msgs = [{ role: 'system', content: system }];
+  for (const m of history) {
+    msgs.push({ role: m.direction === 'in' ? 'user' : 'assistant', content: m.body });
+  }
+  msgs.push({ role: 'user', content: body });
+  try {
+    const res = await fetch(AI_BASE + '/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + AI_KEY,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ model: AI_MODEL, messages: msgs, temperature: 0.3 }),
+    });
+    if (!res.ok) {
+      console.error('AI error', res.status, await res.text());
+      return null;
+    }
+    const data = await res.json();
+    const text = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+    return parseAiJson(text);
+  } catch (e) {
+    console.error('AI request failed', e.message);
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------- conversation engine
+
+const FLOWS = {
+  sms: ['issue', 'name', 'address', 'urgency'],
+  webchat: ['issue', 'name', 'phone', 'address', 'urgency'],
+};
+
+function nextQuestion(step) {
+  if (step === 'name') return "What's your name?";
+  if (step === 'phone') return "What's the best phone number for the team to reach you?";
+  if (step === 'address') return "What's the service address (street and city)?";
+  if (step === 'urgency') return 'Is this urgent (no heat or no AC right now), or can it wait for a scheduled visit?';
+  return '';
+}
+
+function fallbackReply(shop, lead, body, channel) {
+  const flow = FLOWS[channel] || FLOWS.sms;
+  const idx = Math.min(lead.stage || 0, flow.length - 1);
+  const step = flow[idx];
+  const name = lead.name ? ' ' + lead.name.split(' ')[0] : '';
+
+  if (step === 'issue') {
+    if (!lead.issue) lead.issue = cleanStr(body, 300);
+    lead.stage = idx + 1;
+    return 'Thanks. ' + nextQuestion(flow[lead.stage]);
+  }
+  if (step === 'name') {
+    if (!lead.name) lead.name = cleanStr(body, 80);
+    lead.stage = idx + 1;
+    return 'Thanks' + (lead.name ? ' ' + lead.name.split(' ')[0] : '') + '. ' + nextQuestion(flow[lead.stage]);
+  }
+  if (step === 'phone') {
+    if (digitsOnly(body).length < 7) {
+      return 'Please send a phone number the team can reach you on. Example: 250-555-0123.';
+    }
+    lead.phone = normalizePhone(body);
+    lead.stage = idx + 1;
+    return 'Got it. ' + nextQuestion(flow[lead.stage]);
+  }
+  if (step === 'address') {
+    if (!lead.address) lead.address = cleanStr(body, 200);
+    lead.stage = idx + 1;
+    return 'Thanks. ' + nextQuestion(flow[lead.stage]);
+  }
+  // urgency
+  lead.urgent = /\b(yes|urgent|emergency|right now|asap|today|tonight|no heat|no ac|no cool|cooling|freezing|hot|baby|infant|elderly)\b/i.test(String(body));
+  lead.stage = idx + 1;
+  lead.done = true;
+  let reply = "Thanks" + name + '. I\'ve passed your details to ' + shop.name + ', and the team will contact you to confirm.';
+  if (shop.phone) reply += ' If you need help right now, call ' + shop.phone + '.';
+  return reply;
+}
+
+async function respondToLead(shop, lead, body, opts) {
+  const channel = opts.channel || lead.channel || 'sms';
+  const smsLive = !!opts.smsLive;
+  const incoming = addMessage(lead, 'in', body, 'customer');
+  lead.updatedAt = nowIso();
+
+  if (isEmergencyText(body)) {
+    lead.urgent = true;
+    if (!lead.issue) lead.issue = 'EMERGENCY: ' + cleanStr(body, 200);
+    const reply = renderTemplate(shop.emergency || DEFAULT_EMERGENCY, shop);
+    addMessage(lead, 'out', reply, 'emergency');
+    if (smsLive) await sendSms(shop, lead.phone, reply, true);
+    await alertOwner(shop, lead);
+    saveDb();
+    return reply;
+  }
+
+  const history = db.messages
+    .filter((m) => m.leadId === lead.id && m.id !== incoming.id && (m.direction === 'in' || m.direction === 'out'))
+    .slice(-12);
+
+  let result = null;
+  if (AI_KEY) result = await askAi(shop, lead, channel, body, history);
+
+  let reply;
+  if (result) {
+    applyAiResult(lead, result);
+    reply = cleanStr(result.reply, 800);
+    if (!reply) reply = 'Thanks — the team has your details and will follow up.';
+  } else {
+    reply = fallbackReply(shop, lead, body, channel);
+  }
+
+  addMessage(lead, 'out', reply, 'reply');
+  if (smsLive) await sendSms(shop, lead.phone, reply, true);
+  if (lead.done && !lead.alerted) await alertOwner(shop, lead);
+  saveDb();
+  return reply;
+}
+
+async function processInboundSms(shop, rawFrom, rawBody, smsLive) {
+  const phone = normalizePhone(rawFrom);
+  if (digitsOnly(phone).length < 7) return null;
+  const body = cleanStr(rawBody, 1000);
+  const lead = getOrCreateLead(shop, phone, 'sms', 'sms');
+  lead.updatedAt = nowIso();
+  const upper = body.toUpperCase();
+
+  if (STOP_WORDS.has(upper)) {
+    lead.optOut = true;
+    const reply = 'You have been unsubscribed and will not get more texts from us. Reply START to opt back in.';
+    addMessage(lead, 'out', reply, 'system');
+    if (smsLive) await sendSms(shop, phone, reply, true);
+    saveDb();
+    return lead;
+  }
+  if (upper === 'START' || upper === 'UNSTOP') {
+    lead.optOut = false;
+    const reply = 'You are subscribed again. This is ' + shop.name + '. How can we help?';
+    addMessage(lead, 'out', reply, 'system');
+    if (smsLive) await sendSms(shop, phone, reply, true);
+    saveDb();
+    return lead;
+  }
+  if (lead.optOut || !body) {
+    saveDb();
+    return lead;
+  }
+  await respondToLead(shop, lead, body, { channel: 'sms', smsLive: smsLive });
+  return lead;
+}
+
+async function processWidgetMessage(shop, sessionId, rawText) {
+  const body = cleanStr(rawText, 1000);
+  const sid = cleanStr(sessionId, 80);
+  if (!sid) return { error: 'Missing session', status: 400 };
+  if (!body) return { error: 'Write a message first.', status: 400 };
+  let lead = db.leads.find((l) => l.shopId === shop.id && l.visitorId === sid);
+  if (!lead) {
+    const now = nowIso();
+    lead = {
+      id: uid('lead'),
+      shopId: shop.id,
+      phone: '',
+      name: '',
+      address: '',
+      issue: '',
+      urgent: false,
+      status: 'new',
+      source: 'webchat',
+      channel: 'webchat',
+      visitorId: sid,
+      missedCall: false,
+      optOut: false,
+      alerted: false,
+      done: false,
+      stage: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.leads.push(lead);
+  }
+  const reply = await respondToLead(shop, lead, body, { channel: 'webchat', smsLive: false });
+  return { reply: reply, lead: lead };
+}
+
+// ---------------------------------------------------------------- HTTP helpers
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (chunk) => {
+      data += chunk;
+      if (data.length > (limit || 1024 * 1024)) {
+        reject(new Error('Body too large'));
+        req.destroy();
+        return;
+      }
+    });
+    req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
+}
+function sendJson(res, status, obj, extra) {
+  const headers = Object.assign(
+    { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+    extra || {}
+  );
+  res.writeHead(status, headers);
+  res.end(JSON.stringify(obj));
+}
+function sendText(res, status, text, type) {
+  res.writeHead(status, { 'Content-Type': (type || 'text/plain') + '; charset=utf-8', 'Cache-Control': 'no-cache' });
+  res.end(text);
+}
+function sendTwiml(res, xml) {
+  res.writeHead(200, { 'Content-Type': 'text/xml; charset=utf-8' });
+  res.end('<?xml version="1.0" encoding="UTF-8"?>\n' + xml);
+}
+function parseJson(text) {
+  try {
+    return JSON.parse(text || '{}');
+  } catch (e) {
+    return null;
+  }
+}
+function authorized(req) {
+  if (!DASH_KEY) return true;
+  return req.headers['x-dashboard-key'] === DASH_KEY;
+}
+function verifyTwilio(req, raw, params) {
+  if (!TWILIO_TOKEN || !TWILIO_VALIDATE) return true;
+  const sig = req.headers['x-twilio-signature'];
+  if (!sig) return false;
+  const proto = req.headers['x-forwarded-proto'] || 'https';
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  const url = (BASE_URL || proto + '://' + host) + req.url;
+  let data = url;
+  for (const k of Object.keys(params).sort()) data += k + (params[k] || '');
+  const expected = crypto.createHmac('sha1', TWILIO_TOKEN).update(Buffer.from(data, 'utf8')).digest('base64');
+  try {
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch (e) {
+    return false;
+  }
+}
+
+// Simple in-memory rate limit for the public widget API
+const rate = new Map();
+function rateLimited(ip) {
+  const now = Date.now();
+  const rec = rate.get(ip);
+  if (!rec || now > rec.reset) {
+    rate.set(ip, { count: 1, reset: now + 10 * 60 * 1000 });
+    return false;
+  }
+  rec.count += 1;
+  return rec.count > 150;
+}
+
+function getShop(id) {
+  return db.shops.find((s) => s.id === id) || null;
+}
+
+// ---------------------------------------------------------------- routes
+
+const STATIC = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'application/javascript; charset=utf-8'],
+  '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
+  '/widget.js': ['widget.js', 'application/javascript; charset=utf-8'],
+  '/preview': ['preview.html', 'text/html; charset=utf-8'],
+  '/preview.html': ['preview.html', 'text/html; charset=utf-8'],
+};
+
+function leadSummary(lead) {
+  const msgs = db.messages.filter((m) => m.leadId === lead.id);
+  const last = msgs[msgs.length - 1];
+  return Object.assign({}, lead, {
+    lastMessage: last ? last.body.slice(0, 120) : '',
+    messageCount: msgs.length,
+  });
+}
+
+async function handler(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const pathname = url.pathname;
+  const method = req.method || 'GET';
+  const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').toString().split(',')[0].trim();
+
+  // Static files (dashboard, widget script, demo site)
+  if (method === 'GET' && STATIC[pathname]) {
+    const entry = STATIC[pathname];
+    fs.readFile(path.join(PUBLIC_DIR, entry[0]), (err, data) => {
+      if (err) return sendText(res, 404, 'Not found');
+      res.writeHead(200, { 'Content-Type': entry[1], 'Cache-Control': 'no-cache' });
+      res.end(data);
+    });
+    return;
+  }
+  if (pathname === '/favicon.ico') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
+  const cors = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  };
+
+  // ---------------- public widget API
+  if (pathname.startsWith('/api/widget/')) {
+    if (method === 'OPTIONS') {
+      res.writeHead(204, cors);
+      res.end();
+      return;
+    }
+    const shopId = url.searchParams.get('shop');
+    if (method === 'GET' && pathname === '/api/widget/config') {
+      const shop = getShop(shopId || '');
+      if (!shop) return sendJson(res, 404, { error: 'Shop not found' }, cors);
+      return sendJson(res, 200, widgetConfig(shop), cors);
+    }
+    const parts = pathname.split('/').filter(Boolean); // api, widget, :shopId, :action
+    if (parts.length === 4) {
+      const shop = getShop(decodeURIComponent(parts[2]));
+      if (!shop) return sendJson(res, 404, { error: 'Shop not found' }, cors);
+      const action = parts[3];
+      if (method === 'GET' && action === 'history') {
+        const sid = cleanStr(url.searchParams.get('sessionId'), 80);
+        const lead = db.leads.find((l) => l.shopId === shop.id && l.visitorId === sid);
+        const messages = lead
+          ? db.messages
+              .filter((m) => m.leadId === lead.id && (m.direction === 'in' || m.direction === 'out'))
+              .map((m) => ({ from: m.direction === 'in' ? 'user' : 'bot', text: m.body, at: m.createdAt }))
+          : [];
+        return sendJson(res, 200, { messages: messages, greeting: renderTemplate(shop.greeting || DEFAULT_GREETING, shop) }, cors);
+      }
+      if (method === 'POST' && action === 'message') {
+        if (rateLimited('w:' + ip)) return sendJson(res, 429, { error: 'Too many messages. Please try again later.' }, cors);
+        const body = parseJson(await readBody(req, 16 * 1024));
+        if (!body) return sendJson(res, 400, { error: 'Bad JSON' }, cors);
+        const out = await processWidgetMessage(shop, body.sessionId, body.text);
+        if (out.error) return sendJson(res, out.status || 400, { error: out.error }, cors);
+        return sendJson(res, 200, { reply: out.reply, done: !!out.lead.done }, cors);
+      }
+    }
+    return sendJson(res, 404, { error: 'Not found' }, cors);
+  }
+
+  // ---------------- Twilio webhooks
+  if (pathname.startsWith('/t/')) {
+    if (method !== 'POST') return sendText(res, 405, 'Method not allowed');
+    const raw = await readBody(req, 64 * 1024);
+    const params = {};
+    for (const [k, v] of new URLSearchParams(raw)) params[k] = v;
+    if (!verifyTwilio(req, raw, params)) return sendText(res, 403, 'Invalid signature');
+    const parts = pathname.split('/').filter(Boolean); // t, :shopId, :action
+    const shop = parts.length >= 2 ? getShop(decodeURIComponent(parts[1])) : null;
+    if (!shop) return sendTwiml(res, '<Response><Say>This number is not set up yet.</Say></Response>');
+    const action = parts[2] || '';
+
+    if (action === 'voice') {
+      if (!shop.phone) {
+        return sendTwiml(res, '<Response><Say>Sorry, this shop has not finished setting up its phone forwarding.</Say></Response>');
+      }
+      const proto = req.headers['x-forwarded-proto'] || 'https';
+      const host = req.headers['x-forwarded-host'] || req.headers.host;
+      const actionUrl = (BASE_URL || proto + '://' + host) + '/t/' + encodeURIComponent(shop.id) + '/voice-result';
+      const dial = '<Dial timeout="20" action="' + escapeXml(actionUrl) + '" method="POST">' + escapeXml(shop.phone) + '</Dial>';
+      return sendTwiml(res, '<Response>' + dial + '</Response>');
+    }
+    if (action === 'voice-result') {
+      const status = String(params.DialCallStatus || '').toLowerCase();
+      const from = params.From || params.Caller || '';
+      if (['no-answer', 'busy', 'failed', 'canceled'].includes(status) && from) {
+        try {
+          await handleMissedCall(shop, from, true);
+        } catch (e) {
+          console.error('Missed call handler failed', e.message);
+        }
+      }
+      return sendTwiml(res, '<Response/>');
+    }
+    if (action === 'sms') {
+      try {
+        await processInboundSms(shop, params.From || '', params.Body || '', true);
+      } catch (e) {
+        console.error('Inbound SMS handler failed', e.message);
+      }
+      return sendTwiml(res, '<Response/>');
+    }
+    return sendTwiml(res, '<Response/>');
+  }
+
+  // ---------------- dashboard API (protected)
+  if (pathname.startsWith('/api/')) {
+    if (pathname === '/api/health' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, ai: !!AI_KEY, twilio: !!(TWILIO_SID && TWILIO_TOKEN) });
+    }
+    if (!authorized(req)) return sendJson(res, 401, { error: 'locked' });
+
+    if (pathname === '/api/state' && method === 'GET') {
+      const leads = db.leads
+        .slice()
+        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+        .map(leadSummary);
+      const stats = {
+        missedCalls: db.leads.filter((l) => l.missedCall).length,
+        webChats: db.leads.filter((l) => l.source === 'webchat').length,
+        leads: db.leads.length,
+        urgent: db.leads.filter((l) => l.urgent).length,
+        booked: db.leads.filter((l) => l.status === 'booked').length,
+      };
+      return sendJson(res, 200, {
+        shops: db.shops.map(publicShop),
+        leads: leads,
+        stats: stats,
+        config: {
+          ai: !!AI_KEY,
+          twilio: !!(TWILIO_SID && TWILIO_TOKEN),
+          dashboardLock: !!DASH_KEY,
+          baseUrl: BASE_URL,
+        },
+      });
+    }
+
+    if (pathname === '/api/shops' && method === 'POST') {
+      const body = parseJson(await readBody(req, 64 * 1024));
+      if (!body || !cleanStr(body.name, 100)) return sendJson(res, 400, { error: 'Shop name is required' });
+      const base = {
+        id: uid('shop'),
+        demo: false,
+        createdAt: nowIso(),
+      };
+      const shop = shopFromBody(body, base);
+      db.shops.push(shop);
+      saveDb();
+      return sendJson(res, 200, { shop: publicShop(shop) });
+    }
+
+    const shopMatch = pathname.match(/^\/api\/shops\/([^/]+)$/);
+    if (shopMatch) {
+      const shop = getShop(decodeURIComponent(shopMatch[1]));
+      if (!shop) return sendJson(res, 404, { error: 'Shop not found' });
+      if (method === 'PUT') {
+        const body = parseJson(await readBody(req, 64 * 1024));
+        if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
+        if (!cleanStr(body.name, 100)) return sendJson(res, 400, { error: 'Shop name is required' });
+        Object.assign(shop, shopFromBody(body, shop));
+        saveDb();
+        return sendJson(res, 200, { shop: publicShop(shop) });
+      }
+      if (method === 'DELETE') {
+        if (shop.demo) return sendJson(res, 400, { error: 'The demo shop cannot be deleted.' });
+        db.shops = db.shops.filter((s) => s.id !== shop.id);
+        const leadIds = new Set(db.leads.filter((l) => l.shopId === shop.id).map((l) => l.id));
+        db.leads = db.leads.filter((l) => l.shopId !== shop.id);
+        db.messages = db.messages.filter((m) => m.shopId !== shop.id && !leadIds.has(m.leadId));
+        saveDb();
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    const leadMatch = pathname.match(/^\/api\/leads\/([^/]+)$/);
+    if (leadMatch) {
+      const lead = db.leads.find((l) => l.id === decodeURIComponent(leadMatch[1]));
+      if (!lead) return sendJson(res, 404, { error: 'Lead not found' });
+      if (method === 'GET') {
+        const messages = db.messages
+          .filter((m) => m.leadId === lead.id)
+          .map((m) => ({ direction: m.direction, body: m.body, kind: m.kind, createdAt: m.createdAt }));
+        const shop = getShop(lead.shopId);
+        return sendJson(res, 200, { lead: lead, shop: shop ? publicShop(shop) : null, messages: messages });
+      }
+      if (method === 'PATCH') {
+        const body = parseJson(await readBody(req, 16 * 1024));
+        if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
+        if (body.status && !STATUSES.has(body.status)) return sendJson(res, 400, { error: 'Bad status' });
+        if (body.status) lead.status = body.status;
+        if (body.name != null) lead.name = cleanStr(body.name, 80);
+        if (body.address != null) lead.address = cleanStr(body.address, 200);
+        if (body.issue != null) lead.issue = cleanStr(body.issue, 300);
+        lead.updatedAt = nowIso();
+        saveDb();
+        return sendJson(res, 200, { lead: lead });
+      }
+      if (method === 'DELETE') {
+        db.leads = db.leads.filter((l) => l.id !== lead.id);
+        db.messages = db.messages.filter((m) => m.leadId !== lead.id);
+        saveDb();
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    return sendJson(res, 404, { error: 'Not found' });
+  }
+
+  sendText(res, 404, 'Not found');
+}
+
+loadDb();
+const server = http.createServer((req, res) => {
+  handler(req, res).catch((err) => {
+    console.error('Request error:', err);
+    if (!res.headersSent) sendJson(res, 500, { error: 'Server error' });
+    else res.end();
+  });
+});
+server.listen(PORT, '0.0.0.0', () => {
+  console.log('LeadCatcher running on port ' + PORT);
+  console.log('AI replies: ' + (AI_KEY ? 'ON' : 'OFF (scripted fallback)') + ' | Twilio: ' + (TWILIO_SID && TWILIO_TOKEN ? 'ON' : 'OFF'));
+});
