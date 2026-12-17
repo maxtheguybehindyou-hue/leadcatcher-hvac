@@ -37,9 +37,10 @@ Copy `.env.example` to `.env` (or set these on your host):
 | `AI_API_KEY` | API key for an OpenAI-compatible chat model. Turns on AI replies. |
 | `AI_BASE_URL` | API base URL. Default `https://api.openai.com/v1`. |
 | `AI_MODEL` | Model name. Default `gpt-4o-mini`. |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Free Upstash Redis REST credentials. Keeps lead data across Render free restarts. Optional locally. |
+| `STORE_KEY` | Key name in the remote store. Default `leadcatcher:db`. |
 
-Data is stored in `data/db.json` (or `DATA_DIR`). On Render, free instances sleep and lose local files on redeploy. Attach a persistent disk (mount it and set `DATA_DIR` to the mount path) for production use.
-
+Data is stored in `data/db.json` (or `DATA_DIR`). On Render, free instances sleep and lose local files on redeploy. Add the free Upstash store below to keep data safe.
 
 ## Host it for free on Render
 
@@ -51,8 +52,29 @@ The included `render.yaml` uses Render's free plan ($0 a month, no disk).
 
 Free plan limits you should know:
 - The service sleeps after about 15 minutes with no visitors. The first visitor after that waits up to about 1 minute while it wakes.
-- There is no persistent disk on the free plan. Leads and shops are saved in a file inside the service. If the service restarts or you redeploy, the file resets to the demo shop. For a paying customer, either add a free external database or upgrade the service to Starter (about $7 a month) and add a disk (`DATA_DIR=/var/data`).
+- There is no persistent disk on the free plan. Without the free external store below, the lead file resets to the demo shop when the service restarts or you redeploy. Add the free Upstash Redis store below to keep all leads and shops.
 - Optional keys (`AI_API_KEY`, Twilio keys, `DASHBOARD_KEY`) are added later in the Render dashboard: your service > Environment > Add Environment Variable.
+
+## Keep lead data safe for free (Upstash Redis)
+
+Render's free plan has no disk, but the app can keep its whole data file (shops, leads, messages) in a free Upstash Redis database. The free plan costs $0, needs no credit card, and includes 250 MB of data, 500K commands a month, and 10 GB of bandwidth.
+
+Setup (about 3 minutes):
+
+1. Go to `https://console.upstash.com/redis` and sign in (GitHub or Google).
+2. Click **Create Database**. Pick a name (for example `leadcatcher`), choose a region near your Render region, and keep TLS on. Create it.
+3. Open the database and find the **REST API** section (or **Connect** > **REST**). Copy the `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` values.
+4. In Render: open your service > **Environment** > **Add Environment Variable**. Add `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. Save. Render redeploys the service.
+5. Open the app, start a chat in **Live demo**, then check the Upstash **Data Browser**. You should see the key `leadcatcher:db` with your leads inside.
+
+The app also accepts the names `KV_REST_API_URL` and `KV_REST_API_TOKEN`. You can change the key name with `STORE_KEY`.
+
+How it works:
+
+- On start, the app reads `leadcatcher:db` from Upstash. If the key is empty, it writes the starting data there.
+- On every change, the app saves to its local file and then to Upstash. Writes run one at a time so the newest data is always the last one written.
+- One save is 1 command. A restart reads 1 command. The 500K monthly command limit fits thousands of leads a month.
+- If Upstash cannot be reached at start, the app logs the error and uses its local file for that run.
 
 ## Connect a shop website
 
@@ -96,6 +118,6 @@ Render (or any Node.js host):
 
 ## Limits
 
-- The built-in JSON storage fits a small number of shops. For many shops or teams, move to a database.
+- The built-in JSON storage fits a small number of shops. Upstash Redis free plan holds 250 MB, which is far more than a small lead list needs.
 - The website widget asks for a phone number during the chat. It has basic spam rate limiting.
 - The AI can make mistakes. Check the conversation in the dashboard before you rely on the details.
