@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LeadCatcher — HVAC leads</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="lock" class="lock" hidden>
+    <form id="lockForm" class="lock-card">
+      <h2>Dashboard is locked</h2>
+      <p class="muted">Enter your dashboard passcode to continue.</p>
+      <input id="lockKey" type="password" placeholder="Passcode" autocomplete="current-password">
+      <button class="btn" type="submit">Unlock</button>
+    </form>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">LC</span>
+      <span>LeadCatcher</span>
+      <span class="chip">HVAC</span>
+    </div>
+    <nav class="tabs" id="tabs">
+      <button class="tab active" data-tab="leads" type="button">Leads</button>
+      <button class="tab" data-tab="demo" type="button">Live demo</button>
+      <button class="tab" data-tab="shops" type="button">Shops</button>
+      <button class="tab" data-tab="install" type="button">Install</button>
+    </nav>
+    <button class="btn ghost small" id="refreshBtn" type="button">Refresh</button>
+  </header>
+
+  <main class="wrap">
+    <section id="tab-leads" class="tab-panel">
+      <div class="stats" id="stats"></div>
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Leads</h2>
+            <p class="muted">Every missed call and website chat lands here.</p>
+          </div>
+          <select id="shopFilter" class="select" aria-label="Filter by shop"></select>
+        </div>
+        <div class="table-wrap">
+          <table class="leads-table">
+            <thead>
+              <tr><th>When</th><th>Lead</th><th>Need</th><th>Source</th><th>Status</th></tr>
+            </thead>
+            <tbody id="leadsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-demo" class="tab-panel" hidden>
+      <div class="demo-grid">
+        <div class="panel demo-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Live demo website</h2>
+              <p class="muted">This is how the assistant looks on a shop's website.</p>
+            </div>
+            <div class="row">
+              <select id="demoShop" class="select" aria-label="Demo shop"></select>
+              <a id="openPreview" class="btn ghost small" target="_blank" rel="noopener">Open full page</a>
+            </div>
+          </div>
+          <iframe id="demoFrame" class="demo-frame" title="Demo HVAC website with chat widget"></iframe>
+        </div>
+        <aside class="panel">
+          <h2>How to show it on a call</h2>
+          <ol class="steps">
+            <li><strong>Share your screen.</strong> Show this demo website. Say: "This is your site with our assistant in the corner."</li>
+            <li><strong>Open the chat bubble.</strong> Type a customer message, like "My furnace isn't heating."</li>
+            <li><strong>Send follow-ups.</strong> Give a name, phone number, and address when asked.</li>
+            <li><strong>Show the lead.</strong> Open the Leads tab. The new lead is there with the full chat, and the owner gets a text alert.</li>
+            <li><strong>Show the missed-call text.</strong> If the shop misses a call, the customer gets a text back in under a minute.</li>
+          </ol>
+          <p class="muted small">The demo uses the built-in demo shop. Pick another shop above to show it with that shop's name, hours, and services.</p>
+        </aside>
+      </div>
+    </section>
+
+    <section id="tab-shops" class="tab-panel" hidden>
+      <div class="demo-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 id="shopFormTitle">Add a shop</h2>
+              <p class="muted">These details train the assistant and fill the text messages.</p>
+            </div>
+          </div>
+          <form id="shopForm" class="form-grid">
+            <input type="hidden" id="shopId">
+            <label>Shop name<input id="fName" required maxlength="100" placeholder="North Island Heating"></label>
+            <label>City or area<input id="fCity" maxlength="80" placeholder="Comox Valley"></label>
+            <label>Business phone<input id="fPhone" maxlength="40" placeholder="(250) 890-0465"></label>
+            <label>Owner alert phone<input id="fAlert" maxlength="40" placeholder="+12505550142"></label>
+            <label>Twilio number<input id="fTwilio" maxlength="40" placeholder="+12505550199"></label>
+            <label>Business hours<input id="fHours" maxlength="160" placeholder="Mon-Fri 7am-4pm"></label>
+            <label class="span-2">Services<input id="fServices" maxlength="400" placeholder="Heat pumps, furnaces, AC, gas fireplaces"></label>
+            <label class="span-2">Missed-call text-back message<input id="fTextBack" maxlength="500"></label>
+            <label class="span-2">Emergency reply<input id="fEmergency" maxlength="500"></label>
+            <label class="span-2">Website chat greeting<input id="fGreeting" maxlength="300"></label>
+            <label>Widget color<input id="fColor" type="color" value="#0b5cab"></label>
+            <div class="form-actions span-2">
+              <button type="submit" class="btn">Save shop</button>
+              <button type="button" class="btn ghost" id="shopCancel" hidden>Cancel edit</button>
+            </div>
+          </form>
+        </div>
+        <aside class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Shops</h2>
+              <p class="muted">Each shop gets its own website widget and phone number.</p>
+            </div>
+          </div>
+          <div id="shopList" class="shop-list"></div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="tab-install" class="tab-panel" hidden>
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Setup status</h2>
+            <p class="muted">What is connected right now.</p>
+          </div>
+        </div>
+        <div id="statusGrid" class="status-grid"></div>
+      </div>
+      <div id="installList"></div>
+      <div class="panel">
+        <h2>One-time setup</h2>
+        <ol class="steps">
+          <li><strong>Host this app.</strong> Deploy on Render or any host that runs Node.js. Add the environment variables from <code>.env.example</code>.</li>
+          <li><strong>AI replies (optional).</strong> Add <code>AI_API_KEY</code>. Without it the assistant uses a built-in scripted flow that still collects every lead.</li>
+          <li><strong>Phone text-back.</strong> In Twilio, buy a Canadian number. Set its Voice webhook to the shop's voice URL and its SMS webhook to the SMS URL below. Forward the shop's real phone to the Twilio number when the line is busy or not answered.</li>
+          <li><strong>Website chat.</strong> Paste the one-line snippet below into the shop's website (WordPress Custom HTML, Wix Embed, Squarespace Code Block, or ask their web person). The chat bubble then loads on every page.</li>
+          <li><strong>Test.</strong> Open the shop website, send a message, and check the Leads tab.</li>
+        </ol>
+        <p class="muted small">Canadian texting needs sender registration in Twilio (toll-free or local number). Twilio shows the steps when you buy the number.</p>
+      </div>
+    </section>
+  </main>
+
+  <div id="drawer" class="drawer" hidden>
+    <div class="drawer-back" data-close-drawer></div>
+    <div class="drawer-panel" role="dialog" aria-label="Lead details">
+      <div class="drawer-head">
+        <div>
+          <h3 id="dTitle">Lead</h3>
+          <p class="muted small" id="dMeta"></p>
+        </div>
+        <button class="btn ghost small" type="button" data-close-drawer>Close</button>
+      </div>
+      <div class="drawer-body">
+        <div id="dFields" class="fields"></div>
+        <div class="row">
+          <select id="dStatus" class="select">
+            <option value="new">New</option>
+            <option value="contacted">Contacted</option>
+            <option value="booked">Booked</option>
+            <option value="lost">Lost</option>
+          </select>
+          <button class="btn small" id="dSave" type="button">Save status</button>
+          <button class="btn ghost small danger" id="dDelete" type="button">Delete</button>
+        </div>
+        <h4>Conversation</h4>
+        <div id="dMessages" class="transcript"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

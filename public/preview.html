@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Heating &amp; Cooling</title>
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    body { background: #fff; }
+    .pv-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 28px; background: #fff; border-bottom: 1px solid #e2e8f0; }
+    .pv-brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; letter-spacing: -0.01em; }
+    .pv-flame { width: 34px; height: 34px; border-radius: 9px; background: #0b5cab; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 17px; }
+    .pv-nav { display: flex; gap: 20px; color: #475569; font-size: 14px; font-weight: 600; }
+    .pv-call { background: #f59e0b; color: #1f2937; text-decoration: none; font-weight: 700; padding: 9px 14px; border-radius: 9px; white-space: nowrap; font-size: 14px; }
+    .pv-hero { background: linear-gradient(135deg, #0b3b6f 0%, #0b5cab 55%, #0e7490 100%); color: #fff; padding: 64px 28px 72px; }
+    .pv-hero-in { max-width: 1000px; margin: 0 auto; }
+    .pv-eyebrow { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; background: rgba(255,255,255,.14); padding: 5px 10px; border-radius: 999px; margin-bottom: 14px; }
+    .pv-hero h1 { font-size: clamp(30px, 5vw, 46px); line-height: 1.12; margin: 0 0 14px; letter-spacing: -0.02em; }
+    .pv-hero p { font-size: 17px; max-width: 560px; color: #dbeafe; margin: 0 0 24px; }
+    .pv-cta { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .pv-btn { display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 10px; padding: 13px 20px; font: inherit; font-weight: 700; cursor: pointer; text-decoration: none; }
+    .pv-primary { background: #f59e0b; color: #1f2937; }
+    .pv-primary:hover { background: #fbbf24; }
+    .pv-ghost { background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(255,255,255,.3); }
+    .pv-note { font-size: 13px; color: #bfdbfe; margin-top: 18px; }
+    .pv-services { max-width: 1000px; margin: 42px auto; padding: 0 28px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .pv-card { border: 1px solid #e2e8f0; border-radius: 14px; padding: 20px; background: #fff; box-shadow: 0 1px 2px rgba(15,23,42,.05); }
+    .pv-card .ico { width: 40px; height: 40px; border-radius: 10px; background: #e0f2fe; color: #075985; display: flex; align-items: center; justify-content: center; font-size: 19px; margin-bottom: 12px; }
+    .pv-card h3 { margin: 0 0 6px; font-size: 17px; }
+    .pv-card p { margin: 0; color: #64748b; font-size: 14px; }
+    .pv-strip { background: #f8fafc; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; padding: 26px 28px; }
+    .pv-strip-in { max-width: 1000px; margin: 0 auto; display: flex; gap: 18px; flex-wrap: wrap; justify-content: space-between; color: #334155; font-weight: 600; font-size: 14px; }
+    .pv-foot { text-align: center; color: #94a3b8; font-size: 12px; padding: 28px 20px 40px; }
+    .pv-badge { background: #eff6ff; color: #0b5cab; border-radius: 999px; padding: 3px 10px; font-weight: 700; font-size: 12px; }
+    @media (max-width: 760px) {
+      .pv-nav { display: none; }
+      .pv-services { grid-template-columns: 1fr; }
+      .pv-hero { padding: 42px 20px 50px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="pv-head">
+    <div class="pv-brand"><span class="pv-flame">&#128293;</span><span id="pvName">Heating &amp; Cooling</span></div>
+    <nav class="pv-nav"><a href="#">Services</a><a href="#">Maintenance</a><a href="#">Financing</a><a href="#">Contact</a></nav>
+    <a id="pvPhoneTop" class="pv-call" href="#">Call us</a>
+  </header>
+
+  <section class="pv-hero">
+    <div class="pv-hero-in">
+      <span class="pv-eyebrow" id="pvEyebrow">Local heating &amp; cooling</span>
+      <h1>Comfort you can count on,<br>day or night.</h1>
+      <p id="pvHeroText">Fast repairs, honest quotes, and a team that keeps homes warm in winter and cool in summer.</p>
+      <div class="pv-cta">
+        <button class="pv-btn pv-primary" id="pvBook" type="button">Chat with us</button>
+        <a class="pv-btn pv-ghost" id="pvPhoneHero" href="#">Call now</a>
+      </div>
+      <p class="pv-note" id="pvHours"></p>
+    </div>
+  </section>
+
+  <section class="pv-services">
+    <div class="pv-card">
+      <div class="ico">&#10052;</div>
+      <h3>Heat pumps &amp; rebates</h3>
+      <p>Cold-climate heat pump installs with help on available rebates.</p>
+    </div>
+    <div class="pv-card">
+      <div class="ico">&#128295;</div>
+      <h3>Furnace &amp; AC repair</h3>
+      <p>No heat or no cooling? We diagnose and fix it fast.</p>
+    </div>
+    <div class="pv-card">
+      <div class="ico">&#128737;</div>
+      <h3>Maintenance &amp; safety</h3>
+      <p>Seasonal tune-ups, fireplace service, and indoor air quality.</p>
+    </div>
+  </section>
+
+  <section class="pv-strip">
+    <div class="pv-strip-in">
+      <span>&#10003; Licensed technicians</span>
+      <span>&#10003; Upfront quotes</span>
+      <span>&#10003; Local family business</span>
+      <span class="pv-badge">Assistant online</span>
+    </div>
+  </section>
+
+  <p class="pv-foot">Sample company website for demo only. The chat assistant is added with one line of code.</p>
+
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var shop = params.get('shop') || 'demo-shop';
+      fetch('/api/widget/config?shop=' + encodeURIComponent(shop))
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (cfg) {
+          if (!cfg || !cfg.name) return;
+          document.title = cfg.name + ' — Heating & Cooling';
+          document.getElementById('pvName').textContent = cfg.name;
+          document.getElementById('pvEyebrow').textContent = 'Local heating & cooling' + (cfg.city ? ' · ' + cfg.city : '');
+          document.getElementById('pvHeroText').textContent =
+            'Fast repairs, honest quotes, and a team that keeps ' + (cfg.city || 'your home') +
+            ' comfortable in winter and cool in summer.';
+          if (cfg.hours) document.getElementById('pvHours').textContent = 'Hours: ' + cfg.hours;
+          if (cfg.phone) {
+            var top = document.getElementById('pvPhoneTop');
+            top.textContent = cfg.phone;
+            top.href = 'tel:' + cfg.phone.replace(/[^\d+]/g, '');
+            var hero = document.getElementById('pvPhoneHero');
+            hero.textContent = 'Call ' + cfg.phone;
+            hero.href = top.href;
+          }
+          var s = document.createElement('script');
+          s.src = '/widget.js';
+          s.setAttribute('data-shop', shop);
+          s.async = true;
+          document.body.appendChild(s);
+        })
+        .catch(function () {});
+
+      document.getElementById('pvBook').addEventListener('click', function () {
+        if (window.LeadCatcher && window.LeadCatcher.open) window.LeadCatcher.open();
+      });
+    })();
+  </script>
+</body>
+</html>
