@@ -17,6 +17,9 @@ const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
+const REMOTE_URL = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').replace(/\/+$/, '');
+const REMOTE_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
+const REMOTE_KEY = process.env.STORE_KEY || 'leadcatcher:db';
 
 const TWILIO_SID = process.env.TWILIO_ACCOUNT_SID || '';
 const TWILIO_TOKEN = process.env.TWILIO_AUTH_TOKEN || '';
@@ -63,29 +66,105 @@ function freshDb() {
 }
 
 let db;
-function loadDb() {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (fs.existsSync(DB_FILE)) {
-    try {
-      db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-      if (!Array.isArray(db.shops)) db.shops = [];
-      if (!Array.isArray(db.leads)) db.leads = [];
-      if (!Array.isArray(db.messages)) db.messages = [];
-    } catch (e) {
-      console.error('Could not read data file, starting fresh:', e.message);
-      db = freshDb();
-      saveDb();
-    }
-  } else {
-    db = freshDb();
-    saveDb();
+let remoteBusy = false;
+let remoteDirty = false;
+
+function remoteEnabled() {
+  return !!(REMOTE_URL && REMOTE_TOKEN);
+}
+
+function normalizeDb(data) {
+  const d = data && typeof data === 'object' ? data : {};
+  if (!Array.isArray(d.shops)) d.shops = [];
+  if (!Array.isArray(d.leads)) d.leads = [];
+  if (!Array.isArray(d.messages)) d.messages = [];
+  return d;
+}
+
+function readLocal() {
+  if (!fs.existsSync(DB_FILE)) return null;
+  try {
+    return normalizeDb(JSON.parse(fs.readFileSync(DB_FILE, 'utf8')));
+  } catch (e) {
+    console.error('Could not read local data file:', e.message);
+    return null;
   }
 }
-function saveDb() {
+
+function saveLocalOnly() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmp = DB_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
   fs.renameSync(tmp, DB_FILE);
+}
+
+// Upstash Redis REST API: POST the base URL with a JSON command array.
+async function remoteGet() {
+  const res = await fetch(REMOTE_URL, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + REMOTE_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(['GET', REMOTE_KEY]),
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 200));
+  const data = await res.json();
+  return typeof data.result === 'string' && data.result ? data.result : null;
+}
+
+async function remoteSet(json) {
+  const res = await fetch(REMOTE_URL, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + REMOTE_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(['SET', REMOTE_KEY, json]),
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 200));
+  await res.text();
+}
+
+// Writes run one at a time. If a save happens during a write, the latest
+// state is sent right after it, so the remote copy is never left stale.
+function pushRemote() {
+  if (!remoteEnabled()) return;
+  if (remoteBusy) { remoteDirty = true; return; }
+  remoteBusy = true;
+  remoteDirty = false;
+  const json = JSON.stringify(db);
+  remoteSet(json)
+    .catch(function (err) { console.error('Remote store save failed:', err.message); })
+    .then(function () {
+      remoteBusy = false;
+      if (remoteDirty) pushRemote();
+    });
+}
+
+function saveDb() {
+  saveLocalOnly();
+  pushRemote();
+}
+
+async function loadDb() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const local = readLocal();
+  if (remoteEnabled()) {
+    try {
+      const raw = await remoteGet();
+      if (raw) {
+        db = normalizeDb(JSON.parse(raw));
+        saveLocalOnly();
+        console.log('Data loaded from remote store (' + REMOTE_URL + ')');
+        return;
+      }
+      db = local || freshDb();
+      saveLocalOnly();
+      remoteSet(JSON.stringify(db))
+        .then(function () { console.log('Remote store was empty: saved starting data'); })
+        .catch(function (err) { console.error('Remote store seed failed:', err.message); });
+      return;
+    } catch (err) {
+      console.error('Remote store read failed, using local data:', err.message);
+    }
+  }
+  db = local || freshDb();
+  saveLocalOnly();
 }
 
 // ---------------------------------------------------------------- helpers
@@ -729,7 +808,7 @@ async function handler(req, res) {
   // ---------------- dashboard API (protected)
   if (pathname.startsWith('/api/')) {
     if (pathname === '/api/health' && method === 'GET') {
-      return sendJson(res, 200, { ok: true, ai: !!AI_KEY, twilio: !!(TWILIO_SID && TWILIO_TOKEN) });
+      return sendJson(res, 200, { ok: true, ai: !!AI_KEY, twilio: !!(TWILIO_SID && TWILIO_TOKEN), remoteStore: remoteEnabled() });
     }
     if (!authorized(req)) return sendJson(res, 401, { error: 'locked' });
 
@@ -754,6 +833,7 @@ async function handler(req, res) {
           twilio: !!(TWILIO_SID && TWILIO_TOKEN),
           dashboardLock: !!DASH_KEY,
           baseUrl: BASE_URL,
+          remoteStore: remoteEnabled(),
         },
       });
     }
@@ -832,7 +912,6 @@ async function handler(req, res) {
   sendText(res, 404, 'Not found');
 }
 
-loadDb();
 const server = http.createServer((req, res) => {
   handler(req, res).catch((err) => {
     console.error('Request error:', err);
@@ -840,7 +919,10 @@ const server = http.createServer((req, res) => {
     else res.end();
   });
 });
-server.listen(PORT, '0.0.0.0', () => {
-  console.log('LeadCatcher running on port ' + PORT);
-  console.log('AI replies: ' + (AI_KEY ? 'ON' : 'OFF (scripted fallback)') + ' | Twilio: ' + (TWILIO_SID && TWILIO_TOKEN ? 'ON' : 'OFF'));
+loadDb().then(function () {
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log('LeadCatcher running on port ' + PORT);
+    console.log('Storage: ' + (remoteEnabled() ? 'remote store + local backup' : 'local file only'));
+    console.log('AI replies: ' + (AI_KEY ? 'ON' : 'OFF (scripted fallback)') + ' | Twilio: ' + (TWILIO_SID && TWILIO_TOKEN ? 'ON' : 'OFF'));
+  });
 });
