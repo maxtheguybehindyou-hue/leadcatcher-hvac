@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b5cab">
+  <title>LeadCatcher Control</title>
+  <link rel="stylesheet" href="/control.css">
+</head>
+<body>
+  <div id="lock" class="lock" hidden>
+    <form id="lockForm" class="lock-card">
+      <h2>Dashboard is locked</h2>
+      <p class="muted">Enter your dashboard passcode to continue.</p>
+      <input id="lockKey" type="password" placeholder="Passcode" autocomplete="current-password">
+      <button class="btn" type="submit">Unlock</button>
+    </form>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">LC</span>
+      <span>Control</span>
+    </div>
+    <button class="btn ghost small" id="refreshBtn" type="button">Refresh</button>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="status" type="button">Status</button>
+    <button class="tab" data-tab="leads" type="button">Leads</button>
+    <button class="tab" data-tab="scripts" type="button">Scripts</button>
+    <button class="tab" data-tab="testing" type="button">Testing</button>
+  </nav>
+
+  <main class="wrap">
+    <section id="tab-status" class="tab-panel">
+      <div class="summary" id="summary">Checking programs…</div>
+      <div id="statusGrid" class="svc-list"></div>
+      <p class="muted small" id="checkedAt"></p>
+    </section>
+
+    <section id="tab-leads" class="tab-panel" hidden>
+      <div class="stats" id="leadStats"></div>
+      <div id="leadsList" class="lead-list"></div>
+    </section>
+
+    <section id="tab-scripts" class="tab-panel" hidden>
+      <div class="panel">
+        <h2>Price and offer</h2>
+        <div class="facts">
+          <div class="fact"><span class="muted small">Setup</span><strong>$199</strong><span class="muted small">First 3 shops (normal $400)</span></div>
+          <div class="fact"><span class="muted small">Monthly</span><strong>$249</strong><span class="muted small">Cancel any time</span></div>
+          <div class="fact"><span class="muted small">Refund</span><strong>14 days</strong><span class="muted small">Setup fee back</span></div>
+        </div>
+        <p class="muted small"><strong>ON today:</strong> website chat with AI answers, guided questions if AI is slow, saved leads, urgent flags, 911 emergency reply, dashboard, one-line install. <strong>Not yet:</strong> missed-call text-back, owner text alerts, client logins. Do not promise these.</p>
+      </div>
+      <div id="scriptList" class="script-list"></div>
+    </section>
+
+    <section id="tab-testing" class="tab-panel" hidden>
+      <div class="panel test-panel">
+        <h2>Test the chat</h2>
+        <p class="muted small">Messages go to the live demo shop. Visitors see the same chat.</p>
+        <div class="quick" id="quickRow"></div>
+        <div id="testLog" class="test-log" aria-live="polite"></div>
+        <form id="testForm" class="test-form">
+          <input id="testInput" maxlength="1000" placeholder="Type a visitor message…" autocomplete="off">
+          <button class="btn" type="submit" id="testSend">Send</button>
+        </form>
+        <p class="muted small">If a reply takes 15 seconds or more, the AI was slow and the chat used the guided questions. The lead is still saved.</p>
+      </div>
+      <div class="panel">
+        <h2>What to try</h2>
+        <ol class="steps">
+          <li><strong>Normal lead:</strong> "My furnace stopped working" → "Mike" → "250-555-0199" → "123 Main St" → "Yes, it's urgent". Open <strong>Leads</strong>: the lead is saved with an URGENT flag.</li>
+          <li><strong>Emergency:</strong> "I smell gas". The chat tells the person to leave and call 911, and flags the lead URGENT.</li>
+          <li><strong>Slow AI:</strong> watch the reply time. At 15 seconds the guided questions take over.</li>
+        </ol>
+        <div class="row">
+          <button class="btn ghost small" id="newTestBtn" type="button">New test chat</button>
+          <button class="btn ghost small" id="cleanupBtn" type="button">Remove test leads</button>
+        </div>
+        <p class="muted small">Test leads start with <code>dash-test-</code>. Remove them when you finish so the real lead list stays clean.</p>
+      </div>
+    </section>
+  </main>
+
+  <div id="sheet" class="sheet" hidden>
+    <div class="sheet-back" data-close-sheet></div>
+    <div class="sheet-panel" role="dialog" aria-label="Lead details">
+      <div class="sheet-head">
+        <div>
+          <h3 id="sTitle">Lead</h3>
+          <p class="muted small" id="sMeta"></p>
+        </div>
+        <button class="btn ghost small" type="button" data-close-sheet>Close</button>
+      </div>
+      <div class="sheet-body">
+        <div id="sFields" class="fields"></div>
+        <div class="row">
+          <select id="sStatus" class="select">
+            <option value="new">New</option>
+            <option value="contacted">Contacted</option>
+            <option value="booked">Booked</option>
+            <option value="lost">Lost</option>
+          </select>
+          <button class="btn small" id="sSave" type="button">Save status</button>
+        </div>
+        <h4>Conversation</h4>
+        <div id="sMessages" class="transcript"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/control.js"></script>
+</body>
+</html>
