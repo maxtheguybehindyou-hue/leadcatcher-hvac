@@ -54,7 +54,7 @@ const BASE_URL = (process.env.BASE_URL || '').replace(/\/+$/, '');
 const TWILIO_VALIDATE = process.env.TWILIO_VALIDATE !== 'false';
 
 const DEFAULT_TEXTBACK = "Hi, this is {shop}. Sorry we missed your call! Reply here and we'll help you get booked in. Reply STOP to opt out.";
-const DEFAULT_EMERGENCY = "That sounds like an emergency. Please leave the building and call 911 or your gas utility right now. I am alerting {shop} now.";
+const DEFAULT_EMERGENCY = "I'm really worried about your safety. Please get everyone out of the building right now and call 911 or your gas utility from outside. I am alerting {shop} now. Stay safe.";
 const DEFAULT_GREETING = 'Hi! I am the virtual assistant for {shop}. How can we help you today?';
 const DEFAULT_COLOR = '#0b5cab';
 const STOP_WORDS = new Set(['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT']);
@@ -357,7 +357,7 @@ function getOrCreateLead(shop, phone, source, channel) {
 }
 
 function isEmergencyText(text) {
-  return /(gas\s*leak|smell(s|ing)?\s+(like\s+)?gas|gas\s+smell|carbon\s+monoxide|\bco\s+(alarm|detector)\b|smoke\s+(coming|from)|on\s+fire|\bfire\b|can'?t\s+breathe|no\s+heat.{0,30}(baby|infant|elderly|newborn))/i.test(String(text || ''));
+  return /(gas\s*leak|smell(s|ing)?\s+(like\s+)?(gas|rotten\s+eggs?|sulfur|sulphur)|(rotten\s+egg|sulfur|sulphur)\s+smell|gas\s+smell|carbon\s+monoxide|\bco\s+(alarm|detector)\b|smoke\s+(coming|from)|on\s+fire|\bfire\b(?!\s*up)|can'?t\s+breathe|no\s+heat.{0,30}(baby|infant|elderly|newborn))/i.test(String(text || ''));
 }
 
 async function alertOwner(shop, lead) {
@@ -431,7 +431,7 @@ async function askAi(shop, lead, channel, body, history) {
     'Use the caller\'s first name once you know it, and reassure them that the team will take good care of them.',
     'Keep it natural and human. Short sentences. No slang, no scripts, no corporate talk. Do not overdo it: one warm line, then one clear question.',
     'Ask for one missing item per reply. Keep replies under 40 words. Use plain text. No emojis. No prices. Do not promise exact appointment times.',
-    'If the caller mentions a gas smell, carbon monoxide alarm, smoke, or fire: set urgent true and tell them to leave the building and call 911 or their gas utility right now. Be calm and urgent, not chatty.',
+    'If the caller mentions a gas smell, a rotten egg or sulfur smell, a carbon monoxide alarm, smoke, or fire: set urgent true and tell them to leave the building and call 911 or their gas utility right now. Sound worried for their safety, but stay calm and clear.',
     'When you have name, issue, address, and phone, set done true and tell them warmly that the team will contact them to confirm.',
     'If done is already true, answer briefly and kindly and remind them the team will follow up.',
     'Return ONLY valid JSON in this exact shape: {"reply":"...","name":"","phone":"","address":"","issue":"","urgent":false,"done":false}',
@@ -495,31 +495,31 @@ function fallbackReply(shop, lead, body, channel) {
   if (step === 'issue') {
     if (!lead.issue) lead.issue = cleanStr(body, 300);
     lead.stage = idx + 1;
-    return 'Thanks. ' + nextQuestion(flow[lead.stage]);
+    return "I'm sorry you're dealing with that. What's your name so our team can help?";
   }
   if (step === 'name') {
     if (!lead.name) lead.name = cleanStr(body, 80);
     lead.stage = idx + 1;
-    return 'Thanks' + (lead.name ? ' ' + lead.name.split(' ')[0] : '') + '. ' + nextQuestion(flow[lead.stage]);
+    return 'Thank you' + (lead.name ? ', ' + lead.name.split(' ')[0] : '') + '. ' + nextQuestion(flow[lead.stage]);
   }
   if (step === 'phone') {
     if (digitsOnly(body).length < 7) {
-      return 'Please send a phone number the team can reach you on. Example: 250-555-0123.';
+      return "No problem. What's the best phone number the team can reach you on? Example: 250-555-0123.";
     }
     lead.phone = normalizePhone(body);
     lead.stage = idx + 1;
-    return 'Got it. ' + nextQuestion(flow[lead.stage]);
+    return 'Got it, thank you. ' + nextQuestion(flow[lead.stage]);
   }
   if (step === 'address') {
     if (!lead.address) lead.address = cleanStr(body, 200);
     lead.stage = idx + 1;
-    return 'Thanks. ' + nextQuestion(flow[lead.stage]);
+    return 'Thank you. ' + nextQuestion(flow[lead.stage]);
   }
   // urgency
   lead.urgent = /\b(yes|urgent|emergency|right now|asap|today|tonight|no heat|no ac|no cool|cooling|freezing|hot|baby|infant|elderly)\b/i.test(String(body));
   lead.stage = idx + 1;
   lead.done = true;
-  let reply = "Thanks" + name + '. I\'ve passed your details to ' + shop.name + ', and the team will contact you to confirm.';
+  let reply = "Thank you" + name + ". I've passed your details to " + shop.name + ', and the team will contact you to confirm. We will take good care of you.';
   if (shop.phone) reply += ' If you need help right now, call ' + shop.phone + '.';
   return reply;
 }
