@@ -403,16 +403,34 @@ function applyAiResult(lead, r) {
 
 function parseAiJson(text) {
   if (!text) return null;
-  const start = String(text).indexOf('{');
-  const end = String(text).lastIndexOf('}');
-  if (start === -1 || end <= start) return null;
-  try {
-    const obj = JSON.parse(String(text).slice(start, end + 1));
-    if (!obj || typeof obj.reply !== 'string') return null;
-    return obj;
-  } catch (e) {
-    return null;
+  const raw = String(text);
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start !== -1 && end > start) {
+    const slice = raw.slice(start, end + 1);
+    // Some models put raw line breaks inside strings. Try the text as-is, then cleaned.
+    for (const candidate of [slice, slice.replace(/[\u0000-\u001f]+/g, ' ')]) {
+      try {
+        const obj = JSON.parse(candidate);
+        if (obj && typeof obj.reply === 'string' && obj.reply.trim()) return obj;
+      } catch (e) {
+        // try the next form
+      }
+    }
   }
+  // Last resort: pull the reply text out of a reply that is cut off or badly quoted.
+  const m = raw.match(/"reply"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+  if (m) {
+    try {
+      const reply = JSON.parse('"' + m[1].replace(/[\u0000-\u001f]/g, ' ') + '"');
+      if (reply && reply.trim()) {
+        return { reply: reply, name: '', phone: '', address: '', issue: '', urgent: false, done: false };
+      }
+    } catch (e) {
+      // not usable
+    }
+  }
+  return null;
 }
 
 const AI_TIMEOUT_MS = 15000;
@@ -467,8 +485,13 @@ async function askAi(shop, lead, channel, body, history) {
       return null;
     }
     const data = await res.json();
-    const text = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
-    return parseAiJson(text);
+    const choice = data && data.choices && data.choices[0];
+    const text = choice && choice.message && choice.message.content;
+    const parsed = parseAiJson(text);
+    if (!parsed) {
+      console.error('AI reply was not usable JSON (finish=' + (choice && choice.finish_reason) + '): ' + String(text || '').replace(/\s+/g, ' ').slice(0, 160));
+    }
+    return parsed;
   } catch (e) {
     if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
       console.error('AI request timed out after ' + AI_TIMEOUT_MS + 'ms');
@@ -496,40 +519,62 @@ function nextQuestion(step) {
 
 function fallbackReply(shop, lead, body, channel) {
   const flow = FLOWS[channel] || FLOWS.sms;
-  const idx = Math.min(lead.stage || 0, flow.length - 1);
-  const step = flow[idx];
-  const name = lead.name ? ' ' + lead.name.split(' ')[0] : '';
+  const text = cleanStr(body, 300);
+  const firstName = lead.name ? lead.name.split(' ')[0].replace(/,$/, '') : '';
+  // Ask for the first detail we still do not have, so a guided reply after an
+  // AI turn never asks again for something the caller already gave.
+  const nextStep = function () {
+    return flow.find(function (s) {
+      if (s === 'issue') return !lead.issue;
+      if (s === 'name') return !lead.name;
+      if (s === 'phone') return !lead.phone;
+      if (s === 'address') return !lead.address;
+      if (s === 'urgency') return !lead.done;
+      return false;
+    });
+  };
+  const closeLead = function () {
+    lead.done = true;
+    let reply = 'Thank you' + (firstName ? ', ' + firstName : '') + ". I've passed your details to " + shop.name + ', and the team will contact you to confirm. We will take good care of you.';
+    if (shop.phone) reply += ' If you need help right now, call ' + shop.phone + '.';
+    return reply;
+  };
+  const step = nextStep();
+  if (!step) return closeLead();
 
   if (step === 'issue') {
-    if (!lead.issue) lead.issue = cleanStr(body, 300);
-    lead.stage = idx + 1;
-    return "I'm sorry you're dealing with that. What's your name so our team can help?";
+    lead.issue = text;
+    const next = nextStep();
+    if (next === 'name') return "I'm sorry you're dealing with that. What's your name so our team can help?";
+    return "I'm sorry you're dealing with that. " + nextQuestion(next);
   }
   if (step === 'name') {
-    if (!lead.name) lead.name = cleanStr(body, 80);
-    lead.stage = idx + 1;
-    return 'Thank you' + (lead.name ? ', ' + lead.name.split(' ')[0] : '') + '. ' + nextQuestion(flow[lead.stage]);
+    const parts = text.split(',');
+    const looksLikePhone = digitsOnly(text).length >= 7 && text.replace(/[\s\d()+\-.]/g, '').length < 3;
+    if (looksLikePhone) {
+      lead.phone = normalizePhone(text);
+      return "Thanks. What's your name?";
+    }
+    lead.name = cleanStr(parts[0], 80);
+    const rest = cleanStr(parts.slice(1).join(','), 200);
+    if (rest && !lead.address && rest.replace(/\d/g, '').length >= 3) lead.address = rest;
+    const first = lead.name ? lead.name.split(' ')[0] : '';
+    return 'Thank you' + (first ? ', ' + first : '') + '. ' + nextQuestion(nextStep());
   }
   if (step === 'phone') {
-    if (digitsOnly(body).length < 7) {
+    if (digitsOnly(text).length < 7) {
       return "No problem. What's the best phone number the team can reach you on? Example: 250-555-0123.";
     }
-    lead.phone = normalizePhone(body);
-    lead.stage = idx + 1;
-    return 'Got it, thank you. ' + nextQuestion(flow[lead.stage]);
+    lead.phone = normalizePhone(text);
+    return 'Got it, thank you. ' + nextQuestion(nextStep());
   }
   if (step === 'address') {
-    if (!lead.address) lead.address = cleanStr(body, 200);
-    lead.stage = idx + 1;
-    return 'Thank you. ' + nextQuestion(flow[lead.stage]);
+    lead.address = text;
+    return 'Thank you. ' + nextQuestion(nextStep());
   }
   // urgency
   lead.urgent = /\b(yes|urgent|emergency|right now|asap|today|tonight|no heat|no ac|no cool|cooling|freezing|hot|baby|infant|elderly)\b/i.test(String(body));
-  lead.stage = idx + 1;
-  lead.done = true;
-  let reply = "Thank you" + name + ". I've passed your details to " + shop.name + ', and the team will contact you to confirm. We will take good care of you.';
-  if (shop.phone) reply += ' If you need help right now, call ' + shop.phone + '.';
-  return reply;
+  return closeLead();
 }
 
 async function respondToLead(shop, lead, body, opts) {
