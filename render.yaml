@@ -17,6 +17,6 @@ services:
       - key: NODE_VERSION
         value: "22"
       - key: AI_BASE_URL
-        value: https://api.openai.com/v1
+        value: https://openrouter.ai/api/v1
       - key: AI_MODEL
-        value: gpt-4o-mini
+        value: nvidia/nemotron-3.5-lightning:free

@@ -11,9 +11,12 @@ It has **zero npm dependencies**. It runs on Node.js 18 or newer.
 ## Run it locally
 
 ```bash
-cd files/hvac-ai-tool
+cd leadcatcher-hvac
+cp .env.example .env   # optional: edit .env to add your keys
 node server.js
 ```
+
+The app reads `.env` from its own folder on start. You can also set the same variables in your shell or on your host. Real environment variables win over `.env`.
 
 Open `http://localhost:3000`.
 
@@ -24,9 +27,11 @@ Open `http://localhost:3000`.
 
 Without an AI key, the assistant uses a built-in scripted flow. It still collects every lead. Add an AI key for natural replies.
 
+If the AI model does not answer within 15 seconds, the chat switches to the built-in guided questions for that reply. The lead is still saved. The **Install** tab shows the wait limit and how many times the chat used the guided questions since the last restart.
+
 ## Environment variables
 
-Copy `.env.example` to `.env` (or set these on your host):
+Copy `.env.example` to `.env` for local runs, or set these on your host. The app loads `.env` from its own folder on start. Variables already set in the environment are not overwritten.
 
 | Variable | What it does |
 |---|---|
