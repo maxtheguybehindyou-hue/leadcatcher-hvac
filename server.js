@@ -419,6 +419,14 @@ const AI_TIMEOUT_MS = 15000;
 // Counts chats where the AI was on but did not give a usable reply in time.
 const aiStatus = { fallbacks: 0, lastFallbackAt: null };
 
+function buildAiBody(msgs) {
+  const payload = { model: AI_MODEL, messages: msgs, temperature: 0.4 };
+  // OpenRouter free reasoning models can take over 15 seconds. Low effort keeps
+  // the reply warm and fast enough to arrive before the guided fallback.
+  if (AI_BASE.indexOf('openrouter.ai') !== -1) payload.reasoning = { effort: 'low' };
+  return payload;
+}
+
 async function askAi(shop, lead, channel, body, history) {
   const system = [
     'You are the ' + (channel === 'webchat' ? 'website chat' : 'SMS text') + ' assistant for ' + shop.name + ', an HVAC company in ' + (shop.city || 'the local area') + '.',
@@ -449,7 +457,7 @@ async function askAi(shop, lead, channel, body, history) {
         Authorization: 'Bearer ' + AI_KEY,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ model: AI_MODEL, messages: msgs, temperature: 0.3 }),
+      body: JSON.stringify(buildAiBody(msgs)),
       // Stop waiting after 15 seconds so a slow free model cannot hold up a visitor.
       // On timeout the caller falls back to the guided questions.
       signal: AbortSignal.timeout(AI_TIMEOUT_MS),
