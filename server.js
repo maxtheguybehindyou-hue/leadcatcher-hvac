@@ -59,6 +59,7 @@ const DEFAULT_GREETING = 'Hi! I am the virtual assistant for {shop}. How can we 
 const DEFAULT_COLOR = '#0b5cab';
 const STOP_WORDS = new Set(['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT']);
 const STATUSES = new Set(['new', 'contacted', 'booked', 'lost']);
+const GITHUB_REPO = process.env.GITHUB_REPO || 'maxtheguybehindyou-hue/leadcatcher-hvac';
 
 // ---------------------------------------------------------------- storage
 
@@ -709,6 +710,99 @@ function getShop(id) {
   return db.shops.find((s) => s.id === id) || null;
 }
 
+// ---------------------------------------------------------------- control status
+
+let statusCache = { at: 0, data: null };
+
+async function checkAiStatus() {
+  const base = { id: 'ai', name: 'AI replies', what: 'OpenRouter free model' };
+  if (!AI_KEY) return Object.assign({}, base, { ok: false, detail: 'Not connected. Add AI_API_KEY on Render.' });
+  try {
+    const res = await fetch('https://openrouter.ai/api/v1/key', {
+      headers: { Authorization: 'Bearer ' + AI_KEY },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.status === 401) return Object.assign({}, base, { ok: false, detail: 'Key rejected by OpenRouter. Make a new key.' });
+    if (!res.ok) return Object.assign({}, base, { ok: false, detail: 'OpenRouter answered HTTP ' + res.status + '. Try Refresh.' });
+    return Object.assign({}, base, { ok: true, detail: 'Connected · ' + AI_MODEL + ' · waits up to 15 seconds, then guided questions' });
+  } catch (e) {
+    return Object.assign({}, base, { ok: false, detail: 'Could not reach OpenRouter (' + e.message + ')' });
+  }
+}
+
+async function checkDbStatus() {
+  const base = { id: 'db', name: 'Lead store', what: 'Upstash (keeps leads safe across restarts)' };
+  if (!remoteEnabled()) return Object.assign({}, base, { ok: false, detail: 'Not connected. Leads reset when the free server restarts.' });
+  try {
+    const res = await fetch(REMOTE_URL, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + REMOTE_TOKEN, 'Content-Type': 'application/json' },
+      body: JSON.stringify(['PING']),
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (String(data.result || '').toUpperCase() !== 'PONG') throw new Error('bad reply');
+    return Object.assign({}, base, { ok: true, detail: 'Connected · PING ok · leads are saved' });
+  } catch (e) {
+    return Object.assign({}, base, { ok: false, detail: 'Could not reach Upstash (' + e.message + ')' });
+  }
+}
+
+async function checkPhoneStatus() {
+  const base = { id: 'phone', name: 'Phone and texts', what: 'Twilio missed-call text-back and owner alerts' };
+  if (!TWILIO_SID || !TWILIO_TOKEN) return Object.assign({}, base, { ok: false, detail: 'Not connected yet. Text-back and owner alerts are off.' });
+  try {
+    const res = await fetch('https://api.twilio.com/2010-04-01/Accounts/' + encodeURIComponent(TWILIO_SID) + '.json', {
+      headers: { Authorization: 'Basic ' + Buffer.from(TWILIO_SID + ':' + TWILIO_TOKEN).toString('base64') },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return Object.assign({}, base, { ok: false, detail: 'Twilio rejected the keys (HTTP ' + res.status + ')' });
+    return Object.assign({}, base, { ok: true, detail: 'Connected · missed-call text-back and owner alerts are on' });
+  } catch (e) {
+    return Object.assign({}, base, { ok: false, detail: 'Could not reach Twilio (' + e.message + ')' });
+  }
+}
+
+async function checkCodeStatus() {
+  const base = { id: 'code', name: 'Code repo', what: 'GitHub (stores the code, deploys to Render)' };
+  try {
+    const res = await fetch('https://github.com/' + GITHUB_REPO, {
+      headers: { 'User-Agent': 'leadcatcher-status' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return Object.assign({}, base, { ok: false, detail: 'GitHub answered HTTP ' + res.status });
+    return Object.assign({}, base, { ok: true, detail: 'Connected · ' + GITHUB_REPO });
+  } catch (e) {
+    return Object.assign({}, base, { ok: false, detail: 'Could not reach GitHub (' + e.message + ')' });
+  }
+}
+
+async function buildStatus(force) {
+  if (!force && statusCache.data && Date.now() - statusCache.at < 30000) return statusCache.data;
+  const checks = await Promise.all([
+    Promise.resolve({
+      id: 'app',
+      name: 'LeadCatcher app',
+      what: 'Website, chat widget, and dashboard on Render',
+      ok: true,
+      detail: 'Online · ' + (AI_KEY ? 'AI replies on' : 'guided questions only') + ' · ' + (remoteEnabled() ? 'leads saved to the cloud store' : 'leads saved to the local file only'),
+    }),
+    checkAiStatus(),
+    checkDbStatus(),
+    checkPhoneStatus(),
+    checkCodeStatus(),
+  ]);
+  const data = {
+    checkedAt: nowIso(),
+    working: checks.filter((c) => c.ok).length,
+    total: checks.length,
+    services: checks,
+  };
+  statusCache = { at: Date.now(), data: data };
+  return data;
+}
+
 // ---------------------------------------------------------------- routes
 
 const STATIC = {
@@ -719,6 +813,10 @@ const STATIC = {
   '/widget.js': ['widget.js', 'application/javascript; charset=utf-8'],
   '/preview': ['preview.html', 'text/html; charset=utf-8'],
   '/preview.html': ['preview.html', 'text/html; charset=utf-8'],
+  '/control': ['control.html', 'text/html; charset=utf-8'],
+  '/control/': ['control.html', 'text/html; charset=utf-8'],
+  '/control.js': ['control.js', 'application/javascript; charset=utf-8'],
+  '/control.css': ['control.css', 'text/css; charset=utf-8'],
 };
 
 function leadSummary(lead) {
@@ -849,6 +947,10 @@ async function handler(req, res) {
       return sendJson(res, 200, { ok: true, ai: !!AI_KEY, twilio: !!(TWILIO_SID && TWILIO_TOKEN), remoteStore: remoteEnabled() });
     }
     if (!authorized(req)) return sendJson(res, 401, { error: 'locked' });
+
+    if (pathname === '/api/status' && method === 'GET') {
+      return sendJson(res, 200, await buildStatus(url.searchParams.get('fresh') === '1'));
+    }
 
     if (pathname === '/api/state' && method === 'GET') {
       const leads = db.leads
