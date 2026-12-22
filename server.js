@@ -13,6 +13,29 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+// Load a local .env file next to server.js if one exists. Values already set
+// in the environment (for example on Render) are not overwritten.
+function loadEnvFile(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    return; // no .env file: use the real environment only
+  }
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+    if (!m) continue;
+    let value = m[2].trim();
+    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+      value = value.slice(1, -1);
+    }
+    if (process.env[m[1]] === undefined) process.env[m[1]] = value;
+  }
+}
+loadEnvFile(path.join(__dirname, '.env'));
+
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -391,6 +414,10 @@ function parseAiJson(text) {
   }
 }
 
+const AI_TIMEOUT_MS = 15000;
+// Counts chats where the AI was on but did not give a usable reply in time.
+const aiStatus = { fallbacks: 0, lastFallbackAt: null };
+
 async function askAi(shop, lead, channel, body, history) {
   const system = [
     'You are the ' + (channel === 'webchat' ? 'website chat' : 'SMS text') + ' assistant for ' + shop.name + ', an HVAC company in ' + (shop.city || 'the local area') + '.',
@@ -418,6 +445,9 @@ async function askAi(shop, lead, channel, body, history) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ model: AI_MODEL, messages: msgs, temperature: 0.3 }),
+      // Stop waiting after 15 seconds so a slow free model cannot hold up a visitor.
+      // On timeout the caller falls back to the guided questions.
+      signal: AbortSignal.timeout(AI_TIMEOUT_MS),
     });
     if (!res.ok) {
       console.error('AI error', res.status, await res.text());
@@ -427,7 +457,11 @@ async function askAi(shop, lead, channel, body, history) {
     const text = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
     return parseAiJson(text);
   } catch (e) {
-    console.error('AI request failed', e.message);
+    if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+      console.error('AI request timed out after ' + AI_TIMEOUT_MS + 'ms');
+    } else {
+      console.error('AI request failed', e.message);
+    }
     return null;
   }
 }
@@ -508,6 +542,10 @@ async function respondToLead(shop, lead, body, opts) {
 
   let result = null;
   if (AI_KEY) result = await askAi(shop, lead, channel, body, history);
+  if (AI_KEY && !result) {
+    aiStatus.fallbacks += 1;
+    aiStatus.lastFallbackAt = nowIso();
+  }
 
   let reply;
   if (result) {
@@ -830,6 +868,9 @@ async function handler(req, res) {
         stats: stats,
         config: {
           ai: !!AI_KEY,
+          aiTimeoutSec: AI_TIMEOUT_MS / 1000,
+          aiFallbacks: aiStatus.fallbacks,
+          lastAiFallbackAt: aiStatus.lastFallbackAt,
           twilio: !!(TWILIO_SID && TWILIO_TOKEN),
           dashboardLock: !!DASH_KEY,
           baseUrl: BASE_URL,
