@@ -269,8 +269,15 @@
 
   function renderInstall() {
     var c = state.config || {};
+    var fallbacks = c.aiFallbacks || 0;
+    var fallbackText = fallbacks === 0
+      ? 'None since last restart'
+      : fallbacks + (fallbacks === 1 ? ' time' : ' times') + ' since last restart';
+    if (fallbacks > 0 && c.lastAiFallbackAt) fallbackText += ' (last ' + new Date(c.lastAiFallbackAt).toLocaleTimeString() + ')';
     var statuses = [
       { label: 'AI replies', ok: !!c.ai, on: 'Connected (AI model)', off: 'Scripted fallback (still collects leads)' },
+      { label: 'AI answer wait limit', ok: true, on: (c.aiTimeoutSec || 15) + ' seconds, then guided questions', off: '' },
+      { label: 'Slow AI replies', ok: fallbacks === 0, on: fallbackText, off: fallbackText },
       { label: 'Twilio SMS and calls', ok: !!c.twilio, on: 'Connected', off: 'Not connected yet' },
       { label: 'Dashboard passcode', ok: !!c.dashboardLock, on: 'On', off: 'Off (fine for local demo)' },
     ];
