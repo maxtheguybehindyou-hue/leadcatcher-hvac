@@ -1,0 +1,54 @@
+name: sync-leadcatcher-files
+on:
+  push:
+    branches:
+      - sync-central-dashboard
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: sync-central-dashboard
+      - name: Download files
+        run: |
+          set -euo pipefail
+          mkdir -p public
+          curl -fsSL "https://paste.rs/FVtjv" -o /tmp/server.p1
+          curl -fsSL "https://paste.rs/tzNNf" -o /tmp/server.p2
+          cat /tmp/server.p1 /tmp/server.p2 > server.js
+          curl -fsSL "https://paste.rs/9bDzj" -o "public/app.js"
+          curl -fsSL "https://paste.rs/kw4JO" -o "public/styles.css"
+          curl -fsSL "https://paste.rs/14PxD" -o "public/index.html"
+          curl -fsSL "https://paste.rs/umCnQ" -o "public/control.js"
+          curl -fsSL "https://paste.rs/umCnQ" -o "public/control.js.tmp"
+          curl -fsSL "https://paste.rs/bh4Rb" -o "public/control.html"
+          curl -fsSL "https://paste.rs/2d2hB" -o "README.md"
+          curl -fsSL "https://paste.rs/a3o5z" -o ".env.example"
+          curl -fsSL "https://paste.rs/h30aU" -o "render.yaml"
+          curl -fsSL "https://paste.rs/YsmUJ" -o "prospects-seed.json"
+      - name: Verify checksums
+        run: |
+          set -euo pipefail
+          rm -f public/control.js.tmp
+          echo "f6790e466e57ff288e2d9fe59a8132928d95eea7f74465abdcec7e541a83c7e1  server.js" | sha256sum -c -
+          echo "007ecef78e20a291ae48debfed5e3dd6fce1f31066316e765aca55411f40ad70  public/app.js" | sha256sum -c -
+          echo "325478110663be90e5015ad0d491932bb5f1487dd842ea835c5bd1ac686369f5  public/styles.css" | sha256sum -c -
+          echo "ced169707fd1d3a448760c95e26f823f977bde669d14a31a8ec677bcaaefa967  public/index.html" | sha256sum -c -
+          echo "04a6fed9216c422db3d28dbd653182cdd036d93ad3d8e6d422cfcb10d0ed5b06  public/control.js" | sha256sum -c -
+          echo "49b86d168c3aea551126657d6797f79ad8ff2474560dfd8da5ff7899f898095f  public/control.html" | sha256sum -c -
+          echo "fb8927a26f814de39de0b82f760b25ea8252cc1fe1dee52f3c9345a08d79db0a  README.md" | sha256sum -c -
+          echo "0b6c000f98092b3ebadfe6649393f534a4e496d2b04d97cfeed543c7de258dff  .env.example" | sha256sum -c -
+          echo "fed75b98c1cb385d61616d16d2b2eae9c818157017d27ded0adf8f326fc5d155  render.yaml" | sha256sum -c -
+          echo "04ac852990cd19cffa34356ec141b61a94a5a74edfc127495f94ea693f763b8e  prospects-seed.json" | sha256sum -c -
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "LeadCatcher Sync"
+          git config user.email "leadcatcher-sync@users.noreply.github.com"
+          git rm -q .github/workflows/sync-leadcatcher-files.yml
+          git add -A
+          git commit -m "Central operator dashboard: managed numbers, add-ons, billing, sales leads"
+          git push origin "HEAD:sync-central-dashboard"
