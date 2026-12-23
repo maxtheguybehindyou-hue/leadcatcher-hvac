@@ -1,8 +1,8 @@
 # Render Blueprint for LeadCatcher (HVAC lead tool) - FREE plan
 # Docs: https://render.com/docs/blueprint-spec
 # Optional secrets (AI_API_KEY, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, DASHBOARD_KEY)
-# are added later in the Render dashboard under Environment. Twilio is optional:
-# free text back uses the Phone Bridge app on the shop's Android phone.
+# are added later in the Render dashboard under Environment. Twilio is needed for
+# the phone service: LeadCatcher numbers, text back, AI voice, and alerts.
 # To keep data across restarts on the free plan, add UPSTASH_REDIS_REST_URL and
 # UPSTASH_REDIS_REST_TOKEN from a free Upstash Redis database (see README).
 services:

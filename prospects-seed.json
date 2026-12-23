@@ -1,0 +1,392 @@
+[
+  {
+    "priority": 1,
+    "company": "Action Heat Pump Services Inc.",
+    "contact": "Beau Haslehurst (owner)",
+    "phone": "250-338-3035",
+    "city": "Courtenay",
+    "province": "BC",
+    "fitNote": "Owner-operated heat pump specialist. Serving the Comox Valley since 1979.",
+    "website": "https://www.actionheatpump.com/"
+  },
+  {
+    "priority": 1,
+    "company": "Thermo Tec Mechanical Ltd.",
+    "contact": "",
+    "phone": "250-334-7782",
+    "city": "Courtenay",
+    "province": "BC",
+    "fitNote": "Family-operated, three generations in the Comox Valley. 24-hour HVAC service.",
+    "website": "https://thermotec.ca/"
+  },
+  {
+    "priority": 1,
+    "company": "Bennett Sheet Metal & Heating Ltd.",
+    "contact": "Terry",
+    "phone": "250-334-3621",
+    "city": "Courtenay",
+    "province": "BC",
+    "fitNote": "Family-owned for three generations. Serves Courtenay, Comox Valley and Campbell River.",
+    "website": "https://bennettsheetmetal.com/"
+  },
+  {
+    "priority": 1,
+    "company": "Vent-Air Heating & Refrigeration",
+    "contact": "",
+    "phone": "250-703-2580",
+    "city": "Courtenay",
+    "province": "BC",
+    "fitNote": "Family-owned, three-generation heating, cooling and ventilation business.",
+    "website": "https://www.ventairhvac.ca/"
+  },
+  {
+    "priority": 1,
+    "company": "Waywest Mechanical Ltd.",
+    "contact": "Matt Norman",
+    "phone": "250-729-2394",
+    "city": "Nanaimo",
+    "province": "BC",
+    "fitNote": "Family-owned since 1993. 24/7 emergency service.",
+    "website": "https://waywestmechanical.com/"
+  },
+  {
+    "priority": 1,
+    "company": "Sparrow Mechanical",
+    "contact": "",
+    "phone": "250-734-4994",
+    "city": "Nanaimo",
+    "province": "BC",
+    "fitNote": "Locally owned. Heating, cooling, ventilation and refrigeration.",
+    "website": "https://www.sparrowmechanicalservices.ca/"
+  },
+  {
+    "priority": 1,
+    "company": "Flameguard Heating & Cooling",
+    "contact": "Andrew (owner)",
+    "phone": "250-480-4911",
+    "city": "Victoria",
+    "province": "BC",
+    "fitNote": "The owner answers service calls himself. No subcontractors.",
+    "website": "https://flameguard.ca/"
+  },
+  {
+    "priority": 1,
+    "company": "RedBlue Heating & Refrigeration",
+    "contact": "Jordan Owen",
+    "phone": "250-590-2080",
+    "city": "Victoria",
+    "province": "BC",
+    "fitNote": "Victoria heating and cooling since 2013. 24/7 emergency calls.",
+    "website": "https://redbluehvac.com/"
+  },
+  {
+    "priority": 1,
+    "company": "Carson HVAC",
+    "contact": "",
+    "phone": "250-744-9725",
+    "city": "Victoria",
+    "province": "BC",
+    "fitNote": "Family-owned HVAC installation, repair and maintenance on lower Vancouver Island.",
+    "website": "https://carsonhvacgroup.com/"
+  },
+  {
+    "priority": 2,
+    "company": "Bonsor Mechanical",
+    "contact": "Nest Hila",
+    "phone": "604-710-0952",
+    "city": "Surrey",
+    "province": "BC",
+    "fitNote": "Family-owned. 24/7 emergency HVAC service.",
+    "website": "https://bonsormechanical.ca/"
+  },
+  {
+    "priority": 2,
+    "company": "Pro West Heating & Air Conditioning",
+    "contact": "",
+    "phone": "604-990-7550",
+    "city": "Surrey",
+    "province": "BC",
+    "fitNote": "Family-owned since 2008. Calls answered 24/7. Three Lower Mainland locations.",
+    "website": "https://www.prowestheating.com/"
+  },
+  {
+    "priority": 2,
+    "company": "Accolade Heating & Air Conditioning",
+    "contact": "",
+    "phone": "778-689-7287",
+    "city": "Surrey",
+    "province": "BC",
+    "fitNote": "Owner-led team. Advertises 24/7 emergency calls.",
+    "website": "https://accoladeheating.com/"
+  },
+  {
+    "priority": 2,
+    "company": "Total Line Heating & Air Conditioning",
+    "contact": "",
+    "phone": "604-765-1299",
+    "city": "North Vancouver",
+    "province": "BC",
+    "fitNote": "Locally owned. Heat pumps, AC, furnaces, boilers and water heaters.",
+    "website": "https://www.totallinehvac.ca/"
+  },
+  {
+    "priority": 2,
+    "company": "FBI Heating & Air Conditioning",
+    "contact": "",
+    "phone": "604-356-1166",
+    "city": "Port Coquitlam",
+    "province": "BC",
+    "fitNote": "Says it is not a call center or franchise. HVAC and gas appliance work.",
+    "website": "https://fbiheating.ca/"
+  },
+  {
+    "priority": 2,
+    "company": "Boone's HVAC & Mechanical",
+    "contact": "",
+    "phone": "778-900-8889",
+    "city": "Langley",
+    "province": "BC",
+    "fitNote": "Locally owned. Furnace, heat pump, boiler and AC services.",
+    "website": "https://www.booneshvac.ca/"
+  },
+  {
+    "priority": 2,
+    "company": "Clayburn Heating and Cooling Ltd.",
+    "contact": "Terry Janzen (owner-operator)",
+    "phone": "604-866-0808",
+    "city": "Abbotsford",
+    "province": "BC",
+    "fitNote": "Locally owned and operated.",
+    "website": "https://www.clayburnheatingandcooling.com/"
+  },
+  {
+    "priority": 2,
+    "company": "Direct Heat Ltd.",
+    "contact": "",
+    "phone": "604-850-2291",
+    "city": "Abbotsford",
+    "province": "BC",
+    "fitNote": "Family-owned. Serving the Fraser Valley since 1976.",
+    "website": "https://www.directheat.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "TNT Heating & Air Conditioning",
+    "contact": "Jamie Hurst and Jordan Martyshuk",
+    "phone": "403-408-6136",
+    "city": "Calgary",
+    "province": "AB",
+    "fitNote": "Owner-operated. An owner answers the 24/7 emergency line.",
+    "website": "https://tntheat.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "Air Force Heating",
+    "contact": "Ivan Gouniavyi",
+    "phone": "403-463-7700",
+    "city": "Calgary",
+    "province": "AB",
+    "fitNote": "Family-owned since 2005. 24/7 emergency repairs.",
+    "website": "https://airforceheating.com/"
+  },
+  {
+    "priority": 3,
+    "company": "Caloris HVAC",
+    "contact": "Dan Ciuca",
+    "phone": "403-850-6633",
+    "city": "Calgary",
+    "province": "AB",
+    "fitNote": "Owner-operated. On-call emergency service 24/7.",
+    "website": "https://www.caloris.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "3 Bros Heating & Cooling",
+    "contact": "",
+    "phone": "403-461-9301",
+    "city": "Calgary",
+    "province": "AB",
+    "fitNote": "Family-owned. 24/7 emergency service.",
+    "website": "https://www.3broshvac.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "Advanced HVAC",
+    "contact": "Dave and Martin",
+    "phone": "613-833-9963",
+    "city": "Ottawa",
+    "province": "ON",
+    "fitNote": "Family-operated by two brothers. 24/7 emergency service.",
+    "website": "https://advancedhvac.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "Equal Air",
+    "contact": "Khalid",
+    "phone": "613-263-7825",
+    "city": "Ottawa",
+    "province": "ON",
+    "fitNote": "Owner-operated. 24/7 emergency line.",
+    "website": "https://ottawaequalair.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "Novxair",
+    "contact": "Lucas and Adam Keeney",
+    "phone": "613-261-6322",
+    "city": "Ottawa",
+    "province": "ON",
+    "fitNote": "Father-and-son-owned. 24/7 emergency service.",
+    "website": "https://novxair.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "Oria Heating and Cooling",
+    "contact": "",
+    "phone": "613-866-1869",
+    "city": "Ottawa",
+    "province": "ON",
+    "fitNote": "Family-owned since 2014. 24/7 emergency service.",
+    "website": "https://oriaheatingandcooling.com/"
+  },
+  {
+    "priority": 3,
+    "company": "Rico's HVAC",
+    "contact": "",
+    "phone": "647-641-5330",
+    "city": "Toronto",
+    "province": "ON",
+    "fitNote": "Family-owned. 24/7 emergency HVAC service.",
+    "website": "https://www.ricoshvacservices.com/"
+  },
+  {
+    "priority": 3,
+    "company": "Atomic Air",
+    "contact": "",
+    "phone": "647-964-8579",
+    "city": "Etobicoke (Toronto)",
+    "province": "ON",
+    "fitNote": "Family-run, second generation. Open 24/7.",
+    "website": "https://www.atomicairhvac.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "Megacity Heating & Air Conditioning",
+    "contact": "",
+    "phone": "416-286-5665",
+    "city": "East York (Toronto)",
+    "province": "ON",
+    "fitNote": "Family-owned since 1999. 24/7 emergency service.",
+    "website": "https://megacityhvac.com/"
+  },
+  {
+    "priority": 3,
+    "company": "Guardian Heating & Cooling",
+    "contact": "",
+    "phone": "437-374-0018",
+    "city": "Concord (GTA)",
+    "province": "ON",
+    "fitNote": "Family-owned. 24/7 service in the GTA.",
+    "website": "https://www.guardianhvac.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "Air Connect Heating & Cooling",
+    "contact": "Kiu (founder) and Jay (owner)",
+    "phone": "289-216-8886",
+    "city": "Vaughan (GTA)",
+    "province": "ON",
+    "fitNote": "Family-run. Same-day repairs, including evenings and weekends.",
+    "website": "https://airconnectontario.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "B & G Heating & Cooling",
+    "contact": "Jennifer Raymond",
+    "phone": "905-574-8747",
+    "city": "Hannon (Hamilton)",
+    "province": "ON",
+    "fitNote": "Family-owned since 1989. 24/7 emergency service.",
+    "website": "https://bgheating.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "Home Service Plus",
+    "contact": "Rob",
+    "phone": "204-272-4800",
+    "city": "Winnipeg",
+    "province": "MB",
+    "fitNote": "Family-owned. 24/7 emergency furnace service.",
+    "website": "http://www.homeserviceplus.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "Noris Heating and Cooling",
+    "contact": "",
+    "phone": "204-775-7249",
+    "city": "Winnipeg",
+    "province": "MB",
+    "fitNote": "Locally owned. Available 24/7 for emergencies.",
+    "website": "http://norisheatingandcooling.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "North 49 Heating and Air Conditioning",
+    "contact": "",
+    "phone": "204-256-6784",
+    "city": "Winnipeg",
+    "province": "MB",
+    "fitNote": "Locally owned. 24/7 emergency service.",
+    "website": "http://www.north49online.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "Excelsior Mechanical",
+    "contact": "Desmond (Des)",
+    "phone": "306-652-1795",
+    "city": "Saskatoon",
+    "province": "SK",
+    "fitNote": "Family-owned since 1994. 24/7 emergency support.",
+    "website": "http://www.excelsiormechanical.com/"
+  },
+  {
+    "priority": 3,
+    "company": "MWK Heating & Cooling",
+    "contact": "",
+    "phone": "306-220-7584",
+    "city": "Saskatoon",
+    "province": "SK",
+    "fitNote": "Family-owned. 24-hour furnace repair.",
+    "website": "https://mwkheatingandcooling.com/"
+  },
+  {
+    "priority": 3,
+    "company": "Comfort Mechanical (2012) Ltd.",
+    "contact": "",
+    "phone": "306-352-0544",
+    "city": "Regina",
+    "province": "SK",
+    "fitNote": "Family-owned and operated since 1956. 24-hour emergency service.",
+    "website": "https://comfort-mechanical.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "Family Plumbing and Heating",
+    "contact": "Brenden Myers (co-owner)",
+    "phone": "306-519-3722",
+    "city": "Regina",
+    "province": "SK",
+    "fitNote": "Locally owned. 24-hour service. HVAC and AC services.",
+    "website": "https://familyplumbing.ca/"
+  },
+  {
+    "priority": 3,
+    "company": "Ace Refrigeration",
+    "contact": "",
+    "phone": "902-292-7979",
+    "city": "Bedford (Halifax)",
+    "province": "NS",
+    "fitNote": "Family-owned. Urgent calls answered by a local person. Same-day response.",
+    "website": "https://acerefrigeration.ca/"
+  }
+]

@@ -24,8 +24,10 @@
     </div>
     <nav class="tabs" id="tabs">
       <button class="tab active" data-tab="leads" type="button">Leads</button>
-      <button class="tab" data-tab="demo" type="button">Live demo</button>
+      <button class="tab" data-tab="prospects" type="button">Sales leads</button>
       <button class="tab" data-tab="shops" type="button">Shops</button>
+      <button class="tab" data-tab="billing" type="button">Billing</button>
+      <button class="tab" data-tab="demo" type="button">Live demo</button>
       <button class="tab" data-tab="install" type="button">Install</button>
     </nav>
     <button class="btn ghost small" id="refreshBtn" type="button">Refresh</button>
@@ -50,6 +52,74 @@
             <tbody id="leadsBody"></tbody>
           </table>
         </div>
+      </div>
+    </section>
+
+    <section id="tab-prospects" class="tab-panel" hidden>
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Sales leads</h2>
+            <p class="muted">The best-fit shops show at the top. Click a lead to see its details and its own call script. Names and numbers come from each company's public website. Call the business line and ask for the owner or manager.</p>
+          </div>
+          <label class="inline-label">Your name for scripts<input id="salesName" class="select" maxlength="40" placeholder="e.g. Sam"></label>
+        </div>
+        <div class="prospect-grid">
+          <div id="prospectList" class="prospect-list"></div>
+          <div id="prospectDetail" class="prospect-detail"></div>
+        </div>
+      </div>
+      <details class="panel">
+        <summary><strong>Add a sales lead</strong> <span class="muted small">Add a shop you found yourself. It gets its own score and script.</span></summary>
+        <form id="prospectForm" class="form-grid" style="margin-top:12px">
+          <label>Company<input id="pCompany" required maxlength="120"></label>
+          <label>Owner or contact name<input id="pContact" maxlength="80"></label>
+          <label>Phone<input id="pPhone" maxlength="40" placeholder="250-555-0142"></label>
+          <label>City<input id="pCity" maxlength="80"></label>
+          <label>Province / state<input id="pProvince" maxlength="40" placeholder="BC"></label>
+          <label>Priority<select id="pPriority" class="select"><option value="1">1 - Best fit</option><option value="2" selected>2 - Good fit</option><option value="3">3 - Okay fit</option></select></label>
+          <label class="span-2">Website<input id="pWebsite" maxlength="200" placeholder="https://..."></label>
+          <label class="span-2">Why they are a good fit<input id="pFitNote" maxlength="300" placeholder="Owner-operated. 24/7 emergency service."></label>
+          <div class="form-actions span-2"><button class="btn" type="submit">Add sales lead</button></div>
+        </form>
+      </details>
+    </section>
+
+    <section id="tab-billing" class="tab-panel" hidden>
+      <div class="stats" id="billingStats"></div>
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Recurring bills</h2>
+            <p class="muted">Each shop's monthly bill is its plan fee plus its add-ons. When the money arrives, click <strong>Record payment</strong>. The app logs it and moves the next bill date one month forward.</p>
+          </div>
+        </div>
+        <div id="billingList"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Add-ons you sell</h2>
+            <p class="muted">Create an add-on, then tick each shop that gets it. The price adds to that shop's monthly bill. You can also tick add-ons when you add or edit a shop.</p>
+          </div>
+        </div>
+        <form id="addonForm" class="form-grid">
+          <label>Add-on name<input id="aName" required maxlength="80" placeholder="Extra LeadCatcher number"></label>
+          <label>Monthly price ($)<input id="aPrice" type="number" min="0" step="0.01" value="19" required></label>
+          <label class="span-2">What it is (optional)<input id="aNote" maxlength="200" placeholder="A second local number for another crew."></label>
+          <div class="form-actions span-2"><button class="btn" type="submit">Add add-on</button></div>
+        </form>
+        <div id="addonList" class="addon-list"></div>
+      </div>
+      <div class="panel">
+        <h2>How the recurring bill works</h2>
+        <ol class="steps">
+          <li><strong>Set the prices.</strong> Every shop has a one-time setup fee and a monthly fee. Add-ons add to the monthly fee for that shop only.</li>
+          <li><strong>Setup fee.</strong> It is charged once. Click <strong>Record setup payment</strong> when the shop pays it.</li>
+          <li><strong>Monthly bill.</strong> It starts on the shop's billing start date and repeats on the same day each month. The amount is the monthly fee plus the add-ons that are on for that shop.</li>
+          <li><strong>Record the payment.</strong> When the shop pays, click <strong>Record monthly payment</strong>. The app saves the payment and moves the next bill date one month forward. If a shop pays late, record each month as it arrives.</li>
+          <li><strong>Fix a mistake.</strong> Click <strong>Undo last payment</strong> on a shop to remove its newest payment.</li>
+        </ol>
       </div>
     </section>
 
@@ -92,26 +162,36 @@
           <div class="panel-head">
             <div>
               <h2 id="shopFormTitle">Add a shop</h2>
-              <p class="muted">These details train the phone assistant and fill the text messages.</p>
+              <p class="muted">These details train the phone assistant, fill the text messages, and set the bill for this shop. The shop installs nothing.</p>
             </div>
           </div>
           <form id="shopForm" class="form-grid">
             <input type="hidden" id="shopId">
             <label>Shop name<input id="fName" required maxlength="100" placeholder="North Island Heating"></label>
             <label>City or area<input id="fCity" maxlength="80" placeholder="Comox Valley"></label>
-            <label>Business phone<input id="fPhone" maxlength="40" placeholder="(250) 890-0465"></label>
-            <label>Owner alert phone<input id="fAlert" maxlength="40" placeholder="+12505550142"></label>
-            <label>Twilio number<input id="fTwilio" maxlength="40" placeholder="+12505550199"></label>
+            <label>Shop phone (rings first)<input id="fPhone" maxlength="40" placeholder="(250) 890-0465"></label>
+            <label>Owner alert phone (lead texts)<input id="fAlert" maxlength="40" placeholder="+12505550142"></label>
+            <label>Owner name<input id="fOwner" maxlength="80" placeholder="Alex Smith"></label>
+            <label>Owner email<input id="fEmail" type="email" maxlength="120" placeholder="alex@shop.ca"></label>
+            <label class="span-2">Business address<input id="fAddress" maxlength="200" placeholder="123 Main St, Courtenay, BC"></label>
             <label>Business hours<input id="fHours" maxlength="160" placeholder="Mon-Fri 7am-4pm"></label>
+            <label>Widget color<input id="fColor" type="color" value="#0b5cab"></label>
             <label class="span-2">Services<input id="fServices" maxlength="400" placeholder="Heat pumps, furnaces, AC, gas fireplaces"></label>
+            <label class="span-2">Notes for you (not sent to the customer)<input id="fNotes" maxlength="600" placeholder="Called Dec 20. Wants to be live before the holidays."></label>
             <label class="span-2">Missed-call text-back message<input id="fTextBack" maxlength="500"></label>
             <label class="span-2">Voice pickup greeting (spoken when the assistant answers a missed call)<input id="fVoiceGreeting" maxlength="400"></label>
-            <label class="check"><input type="checkbox" id="fVoicePickup" checked> AI voice pickup: the assistant answers missed calls</label>
-            <label class="check"><input type="checkbox" id="fWebchat"> Website chat add-on: chat bubble on the shop website</label>
-            <label class="check span-2"><input type="checkbox" id="fPhoneBridge"> Phone Bridge app (free): the shop phone sends text back, AI texts, and lead alerts</label>
+            <label class="check span-2"><input type="checkbox" id="fRingFirst" checked> Ring the shop phone first: live calls ring the shop; if nobody answers, the AI and text back catch the caller</label>
+            <label class="check span-2"><input type="checkbox" id="fVoicePickup" checked> AI voice pickup: the assistant answers missed calls</label>
+            <div class="span-2 addon-box">
+              <div class="addon-box-title">Add-ons for this shop <span class="muted small">Each one adds to the monthly bill.</span></div>
+              <div id="fAddons" class="addon-checks"></div>
+              <p class="muted small">Add new add-ons and set their prices in the <strong>Billing</strong> tab.</p>
+            </div>
+            <label>Setup fee ($, one time)<input id="fSetupFee" type="number" min="0" step="0.01" value="199"></label>
+            <label>Monthly fee ($)<input id="fMonthlyFee" type="number" min="0" step="0.01" value="249"></label>
+            <label>Billing start date<input id="fBillingStart" type="date"></label>
+            <label>Website chat greeting (add-on)<input id="fGreeting" maxlength="300"></label>
             <label class="span-2">Emergency reply<input id="fEmergency" maxlength="500"></label>
-            <label class="span-2">Website chat greeting (add-on)<input id="fGreeting" maxlength="300"></label>
-            <label>Widget color<input id="fColor" type="color" value="#0b5cab"></label>
             <div class="form-actions span-2">
               <button type="submit" class="btn">Save shop</button>
               <button type="button" class="btn ghost" id="shopCancel" hidden>Cancel edit</button>
@@ -122,7 +202,7 @@
           <div class="panel-head">
             <div>
               <h2>Shops</h2>
-              <p class="muted">Each shop gets its own phone service. Website chat is an add-on.</p>
+              <p class="muted">Add each shop and its phone number. Click "Get LeadCatcher number" to give it a managed phone line. The shop does nothing.</p>
             </div>
           </div>
           <div id="shopList" class="shop-list"></div>
@@ -146,11 +226,14 @@
         <ol class="steps">
           <li><strong>Host this app.</strong> Deploy on Render or any host that runs Node.js. Add the environment variables from <code>.env.example</code>.</li>
           <li><strong>AI replies (optional).</strong> Add <code>AI_API_KEY</code>. Without it the assistant uses built-in guided questions that still collect every lead.</li>
-          <li><strong>Phone service (main).</strong> Two ways. <strong>Free text back:</strong> turn on "Phone Bridge app (free)" for the shop in Shops. Install the Phone Bridge app on the shop's Android phone and enter the Shop ID and Bridge key from this page. The shop phone sends the text back, AI texts, and lead alerts from its own SIM. <strong>AI voice pickup (optional, paid):</strong> in Twilio, buy a Canadian number. Set its Voice webhook to the shop's voice URL and its SMS webhook to the SMS URL below. Forward missed or busy calls to the Twilio number. With voice pickup on, the assistant answers the missed call by voice.</li>
+          <li><strong>Connect Twilio once (phone service).</strong> Make a Twilio account with a payment method. In Freebuff, open <strong>Settings → Project settings → Secrets</strong> and add <code>TWILIO_ACCOUNT_SID</code> and <code>TWILIO_AUTH_TOKEN</code>. You pay Twilio: about $1-2 a month for each shop's number, plus small fees for texts and calls. No free service can hold phone numbers for calls and texts.</li>
+          <li><strong>Add a shop.</strong> Open <strong>Shops</strong> and enter the shop name, the shop's phone number (it rings first), the owner alert phone, hours, and services. Save.</li>
+          <li><strong>Get its LeadCatcher number.</strong> Click <strong>Get LeadCatcher number</strong> for the shop. The program buys a Canadian number, connects the call and text webhooks, and shows the number here. The shop does nothing: no app, no signup, no settings. It works with any phone, including iPhone.</li>
+          <li><strong>How calls work.</strong> A customer calls the LeadCatcher number. The shop's own phone rings first. If the shop answers, it is a normal call. If nobody answers, the caller gets the text back. With AI voice pickup on, the assistant also answers the caller and takes the problem, name, and address. The lead and the owner alert go to the dashboard.</li>
+          <li><strong>Keep the shop's old number (optional).</strong> Port the shop's old number to Twilio from your Twilio account, or forward its missed and busy calls to the LeadCatcher number.</li>
           <li><strong>Website chat add-on (optional).</strong> Turn on "Website chat add-on" for the shop in Shops. Paste the one-line snippet below into the shop's website (WordPress Custom HTML, Wix Embed, Squarespace Code Block, or ask their web person).</li>
-          <li><strong>Test.</strong> Use the Testing tab in Control, or the Live demo tab, then check Leads. With the Phone Bridge on a real phone, call the shop phone and let it ring.</li>
         </ol>
-        <p class="muted small">Text back through the Phone Bridge app is free: it uses the shop phone's own SMS plan. AI voice pickup needs Twilio (about $1-2 a month plus usage) and sender registration for Canadian texting.</p>
+        <p class="muted small">The phone service needs Twilio (paid). Twilio says Canadian local numbers need a Canadian A2P 10DLC registration in Trust Hub before business texts go out, and carriers can filter local-number texts. Finish that in Twilio before a shop goes live. App hosting stays free.</p>
       </div>
     </section>
   </main>

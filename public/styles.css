@@ -448,3 +448,77 @@ code {
   .fields { grid-template-columns: 1fr; }
   .stats { grid-template-columns: 1fr 1fr; }
 }
+
+.shop-number { display: flex; flex-direction: column; gap: 2px; margin: 10px 0 2px; padding: 9px 11px; border-radius: 10px; background: #eef5fd; border: 1px solid #d7e6f8; }
+.shop-number strong { font-size: 19px; line-height: 1.2; color: #0b5cab; letter-spacing: 0.2px; }
+.shop-number.none { background: #f6f7f9; border-color: #e5e8ee; }
+.shop-number.none strong { font-size: 14px; color: #7b8496; }
+.btn[disabled] { opacity: 0.55; cursor: not-allowed; }
+
+/* Sales leads, add-ons, billing */
+.inline-label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: #334155; }
+.inline-label input { font-weight: 400; }
+.prospect-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 1.05fr); gap: 16px; align-items: start; }
+.prospect-list { display: flex; flex-direction: column; gap: 8px; max-height: 780px; overflow-y: auto; padding-right: 4px; }
+.prospect-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 11px; padding: 9px 11px; cursor: pointer; background: #fff; }
+.prospect-row:hover { background: #f8fafc; }
+.prospect-row.active { border-color: var(--brand); background: #eef5fd; }
+.prospect-row .who { min-width: 0; }
+.prospect-row .who .strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prospect-row .who .muted { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank { flex: none; width: 26px; height: 26px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; background: #e2e8f0; color: #334155; }
+.rank.top { background: #fde68a; color: #92400e; }
+.score { margin-left: auto; flex: none; text-align: right; font-weight: 700; color: var(--brand); font-size: 13px; }
+.score small { display: block; font-weight: 500; color: var(--muted); font-size: 11px; }
+.prospect-detail { position: sticky; top: 74px; min-width: 0; }
+.prospect-detail h3 { margin-top: 4px; overflow-wrap: anywhere; }
+.detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.detail-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: #334155; }
+.detail-grid .span-2 { grid-column: 1 / -1; }
+.detail-grid input, .detail-grid select, .detail-grid textarea { font: inherit; font-weight: 400; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; width: 100%; background: #fff; color: var(--ink); }
+.detail-grid textarea { resize: vertical; min-height: 58px; }
+.script-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+.script-head h4 { margin: 0; }
+.script-box { white-space: pre-wrap; background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; padding: 12px; font-size: 13.5px; line-height: 1.55; margin: 8px 0; font-family: inherit; }
+a.tel-link { color: var(--brand); font-weight: 600; text-decoration: none; }
+a.tel-link:hover { text-decoration: underline; }
+.addon-box { background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.addon-box-title { font-size: 13px; font-weight: 700; color: #334155; margin-bottom: 6px; }
+.form-grid .addon-checks { display: flex; flex-wrap: wrap; gap: 8px; }
+.form-grid .addon-checks label { flex-direction: row; align-items: center; gap: 7px; font-weight: 600; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; }
+.form-grid .addon-checks input { width: 16px; height: 16px; padding: 0; flex: none; }
+.addon-list { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
+.addon-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+.addon-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.addon-card-head .price { font-weight: 700; color: var(--brand); }
+.addon-assign { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.assign-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; background: #f8fafc; border: 1px solid var(--line); border-radius: 999px; padding: 5px 10px; cursor: pointer; }
+.assign-chip input { width: 15px; height: 15px; margin: 0; }
+.bill-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+.bill-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.bill-lines { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; font-size: 14px; max-width: 540px; }
+.bill-line { display: flex; justify-content: space-between; gap: 12px; }
+.bill-line.total { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 6px; font-weight: 700; }
+.bill-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.bill-card details { margin-top: 8px; }
+.bill-card summary { cursor: pointer; font-size: 13px; font-weight: 600; color: #334155; }
+.bill-history { list-style: none; padding: 0; margin: 8px 0 0; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+.bill-history li { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: #334155; }
+.badge.ok { background: #dcfce7; color: #166534; }
+.badge.warn { background: #fef3c7; color: #92400e; }
+.badge.danger { background: #fee2e2; color: #991b1b; }
+.badge.info { background: #dbeafe; color: #1e40af; }
+details.panel > summary { cursor: pointer; }
+@media (max-width: 900px) {
+  .prospect-grid { grid-template-columns: 1fr; }
+  .prospect-detail { position: static; }
+  .prospect-list { max-height: 420px; }
+}
+@media (max-width: 620px) {
+  .detail-grid { grid-template-columns: 1fr; }
+}
+
+/* Sales lead rows: keep the name readable on narrow phones */
+.prospect-row { flex-wrap: wrap; }
+.prospect-row .who { flex: 1 1 130px; }
+.prospect-row > .badge { margin-left: auto; }

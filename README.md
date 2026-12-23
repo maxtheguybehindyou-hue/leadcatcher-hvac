@@ -2,9 +2,9 @@
 
 A small web app that gives each HVAC shop a phone service that catches missed calls. Website chat is an add-on.
 
-1. **Phone service (main):**
-   - **Missed-call text back (free).** Install the **LeadCatcher Phone** app (in `android-phone/`) on the shop's Android phone. It watches for missed calls and reports them to the app. The caller gets a friendly text back in under a minute, sent from the shop phone's own SIM. Replies go to the AI assistant, which collects the lead details and alerts the owner on the shop phone. No Twilio account is needed.
-   - **AI voice pickup (optional, Twilio).** When the shop misses a call, the assistant answers the phone. It talks to the caller, answers questions, takes the problem, name, and address, and sends the lead to the shop. It uses Twilio speech recognition and text-to-speech. Replies to the text back go to the AI assistant too.
+1. **Phone service (main):** one operator runs every shop from the dashboard. You add each shop and its phone number, then click **Get LeadCatcher number**. The app buys a Canadian number from your Twilio account and connects its voice and text webhooks. The shop does nothing: no app, no signup, no settings. Any phone works (iPhone, Android, or landline).
+   - **Ring the shop phone first.** A call to the LeadCatcher number rings the shop's own phone. If the shop answers, the call ends normally and nothing else happens.
+   - **Missed-call text back + AI voice pickup.** If nobody answers within 15 seconds (Twilio adds about 5 more seconds), the caller gets a friendly text back in under a minute and the assistant answers by voice. It talks to the caller, takes the problem, name, and address, and texts the owner the lead. If AI voice pickup is off for the shop, the caller hears a short message that a text was sent. Replies to the text go to the AI assistant too. Turn **Ring the shop phone first** off to have the assistant answer every call directly.
 2. **Website chat add-on.** Turn it on per shop. One line of code adds a chat bubble to every page of the shop website. The assistant answers visitors, collects name, phone, address, and the problem, then sends the owner a text alert.
 3. **A dashboard** with all leads, full conversations, urgent flags, status (new / contacted / booked / lost), and an install guide for each shop.
 
@@ -24,8 +24,10 @@ Open `http://localhost:3000`.
 
 - **Leads tab:** every lead and conversation.
 - **Live demo tab:** the phone service demo (missed-call text back and AI voice pickup) and the website chat add-on demo. Use it on sales calls. The public phone demo is also at `/phone`.
-- **Shops tab:** add each HVAC company. Each shop gets its own phone service, and the website chat add-on can be switched on per shop.
-- **Install tab:** setup status, the free Phone Bridge app download, Shop ID and Bridge key, the Twilio webhook URLs, and, when the add-on is on, the website chat snippet.
+- **Sales leads tab:** the 39 HVAC shops from `prospects.csv` (plus any you add), ranked by fit score with the best fit on top. Each lead shows the contact name, phone, city, website, and fit notes. Click a lead to see and edit its details and copy a call script made for that lead.
+- **Shops tab:** add each HVAC company with its full profile: owner name, email, address, notes, phone numbers, hours, services, add-ons, setup fee, monthly fee, and billing start date. Tick the add-ons this shop gets.
+- **Billing tab:** the recurring bill overview: monthly recurring total, setup fees due, each shop's bill (plan fee plus its add-ons), next bill date, overdue status, and payment history. Click **Record payment** to log a payment and move the next bill date one month forward. The add-ons you sell are created here and assigned to shops one by one.
+- **Install tab:** setup status, each shop's LeadCatcher number (or the **Get LeadCatcher number** button), and the website chat snippet when the add-on is on.
 - **Control app (`/control`):** a phone-friendly dashboard. The **Testing** tab can test text back, AI voice pickup, and the chat add-on against the demo shop with no Twilio number needed.
 
 Without an AI key, the assistant uses built-in guided questions. It still collects every lead, on calls, texts, and chat.
@@ -41,7 +43,7 @@ Copy `.env.example` to `.env` for local runs, or set these on your host. The app
 | `PORT` | Port to listen on. Default `3000`. Most hosts set this. |
 | `BASE_URL` | Public HTTPS URL of the app, e.g. `https://your-app.onrender.com`. Used for links and Twilio signature checks. |
 | `DASHBOARD_KEY` | Optional passcode for the dashboard and API. Set it in production. |
-| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio credentials for optional AI voice pickup and Twilio-based text back. Not needed for the free Phone Bridge app. |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio credentials for the phone service (LeadCatcher numbers, text back, AI voice, alerts). One operator account serves all shops. Not free: about $1–2 per shop a month plus small use fees. |
 | `AI_API_KEY` | API key for an OpenAI-compatible chat model. Turns on AI replies for calls, texts, and chat. |
 | `AI_BASE_URL` | API base URL. Default `https://api.openai.com/v1`. |
 | `AI_MODEL` | Model name. Default `gpt-4o-mini`. |
@@ -61,7 +63,7 @@ The included `render.yaml` uses Render's free plan ($0 a month, no disk).
 Free plan limits you should know:
 - The service sleeps after about 15 minutes with no visitors. The first visitor after that waits up to about 1 minute while it wakes.
 - There is no persistent disk on the free plan. Without the free external store below, the lead file resets to the demo shop when the service restarts or you redeploy. Add the free Upstash Redis store below to keep all leads and shops.
-- Optional keys (`AI_API_KEY`, Twilio keys, `DASHBOARD_KEY`) are added later in the Render dashboard: your service > Environment > Add Environment Variable.
+- Keys (`AI_API_KEY`, `DASHBOARD_KEY`, and `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` for the phone service) are added later in the Render dashboard: your service > Environment > Add Environment Variable.
 
 ## Keep lead data safe for free (Upstash Redis)
 
@@ -84,46 +86,34 @@ How it works:
 - One save is 1 command. A restart reads 1 command. The 500K monthly command limit fits thousands of leads a month.
 - If Upstash cannot be reached at start, the app logs the error and uses its local file for that run.
 
-## Free phone service: LeadCatcher Phone (Phone Bridge)
+## Managed LeadCatcher numbers (phone service)
 
-The free Phone Bridge sends missed-call text back, AI text replies, and owner alerts from the shop phone's own SIM. No Twilio account is needed.
+One Twilio account, owned by the operator, gives every shop its own LeadCatcher number. The operator never sets webhooks by hand.
 
-1. In **Shops**, check **Phone Bridge app (free)** for the shop.
-2. Open **Install** and download **LeadCatcher-Phone.apk**, or build it from `android-phone/` with `android-phone/build.sh` (needs JDK 17, Android SDK platform 34, build-tools 34.0.0). The APK is also served at `/download/LeadCatcher-Phone.apk`.
-3. Install the app on the shop's Android phone (Android 8 or newer). Enter the **Shop ID** and **Bridge key** from the Install tab. Tap **Save and start** and allow Phone, SMS, and Notifications.
-4. The app keeps a foreground service that checks the call log for new missed calls every 10 seconds. It reports each one to `POST /api/gateway/missed-call`. It receives customer texts with an SMS receiver and forwards them to `POST /api/gateway/sms`. Both answers carry a list of `messages`; the app sends each SMS from the phone's SIM, or shows a notification for owner alerts.
-5. `POST /api/gateway/ping` checks the Shop ID and key. `POST /api/gateway/sync` collects any waiting texts.
+Setup:
 
-How the free flow works:
+1. Set `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN` in the environment (Render > Environment). Twilio is not free: a Canadian number is about $1–2 a month, plus small fees for texts, voice minutes, and speech recognition. Pay it from the setup and monthly fee.
+2. In the dashboard, add the shop in **Shops** with its real phone number, then click **Get LeadCatcher number**.
+3. The app searches Twilio for a Canadian local number with SMS and voice, using the shop's area code first and falling back to any Canadian number. It buys it and sets the Voice webhook to `https://YOUR-APP/t/{shopId}/voice` and the SMS webhook to `https://YOUR-APP/t/{shopId}/sms`.
+4. The number shows on the shop card. The shop does nothing: no app, no signup, no settings. Any phone works (iPhone, Android, or landline).
+5. To keep the shop's old public number, port it to Twilio from your Twilio account, or forward its missed and busy calls to the LeadCatcher number. For forwarded calls, uncheck **Ring the shop phone first** for that shop so the assistant catches the forwarded call at once.
 
-- A missed call goes to the server, which saves the lead and queues the text back. The app sends it from the shop phone.
-- A text from a known lead goes to the AI (or guided questions). The reply is queued back to the app and sent from the shop phone.
-- When the lead is complete, the owner gets a notification on the shop phone, and a text too if **Owner alert phone** is set.
-- Texts from numbers that are not leads are ignored, so private texts on the shop phone stay private.
-- Texts use `shop.phoneBridge` instead of Twilio. With `phoneBridge` off for a shop, the Twilio path works as before.
+Caller flow with **Ring the shop phone first** on (default): the caller dials the LeadCatcher number -> Twilio rings the shop's real phone for about 20 seconds (a 15-second timeout plus Twilio's buffer) -> if the shop answers, the call ends normally and no text or lead is made -> if nobody answers, the caller gets the text back and (with AI voice pickup on) the assistant answers by voice, collects the problem, name, and address, says goodbye, hangs up, saves the lead, and texts the owner an alert. With AI voice pickup off, the caller hears a short spoken message that a text was sent, the lead is saved, and the customer's text reply starts the assistant conversation. If the shop's carrier voicemail answers before the timeout, Twilio counts the call as answered and no text back goes out; use a shorter timeout or turn off carrier voicemail for the shop.
 
-Limits of the free bridge:
+Caller flow with **Ring the shop phone first** off: every call is answered right away by the assistant (or the short message when voice pickup is off) and the caller gets the text back at once.
 
-- The shop phone must be on, online, and have a normal SMS plan. Android battery saving can stop the app; turn it off for LeadCatcher Phone.
-- If the free Render server is asleep, the first text can wait up to one minute.
-- An ordinary Android app cannot answer a cellular call and play AI speech, so AI voice pickup still needs Twilio.
-- Keep the Bridge key private. It lets the app act for that shop; requests without it get 401.
+Texts to the LeadCatcher number go to the assistant (or guided questions). STOP and START opt-out rules apply. When the lead is complete, the owner gets a text alert if **Owner alert phone** is set; otherwise the alert stays in the dashboard transcript.
 
-## Optional: AI voice pickup with Twilio
+Before you rely on shop texts, open Twilio Console > **Trust Hub** > **Registrations** > **Canadian A2P 10DLC** and finish the registration for your business. Twilio says Canadian local numbers need this approval to send business texts, and Canadian carriers filter business texts on local numbers. Twilio recommends verified toll-free numbers or short codes for the best delivery in Canada.
 
-Twilio is not free: a Canadian number is about $1–2 a month, plus small fees for texts, voice minutes, and speech recognition. Use it when a shop wants the assistant to answer missed calls by voice. If Phone Bridge is also on for the shop, texts still go out through the shop phone; otherwise set **Twilio number** and Twilio sends the texts.
+Limits:
 
-1. Create a Twilio account and buy a Canadian number that supports SMS and voice.
-2. On the number, set **Voice webhook** to `https://YOUR-APP/t/{shopId}/voice` and **SMS webhook** to `https://YOUR-APP/t/{shopId}/sms` (open the Install tab for exact URLs).
-3. In the shop's phone system or carrier, forward missed or busy calls to the Twilio number. The shop keeps its own number.
-4. Fill in the shop's **Business phone** (the real shop phone), **Owner alert phone**, and **Twilio number** in the Shops tab.
-5. Leave **AI voice pickup** checked if the assistant should answer missed calls by voice. Uncheck it to send only the text back.
-6. Complete Twilio's sender registration for Canadian SMS. Twilio shows the steps when you buy the number.
-7. Keep `TWILIO_VALIDATE` at its default (on) in production. The app checks Twilio's request signature.
-
-Caller flow with AI voice pickup on: the shop misses a call -> the carrier forwards it to the Twilio number -> the caller gets the shop's text-back message -> the assistant answers the call and talks with the caller -> it collects the problem, name, and address -> it says goodbye and hangs up -> the lead is saved and the owner gets a text alert. If the caller does not answer the voice questions, the call ends politely and the lead stays in the dashboard.
-
-Caller flow with AI voice pickup off: the caller gets the text-back message and a short spoken message that says a text was sent -> the caller's text reply starts the assistant conversation -> the owner gets a text alert when details are collected.
+- Twilio trial accounts can only text verified numbers and add a trial message. Upgrade the Twilio account before a shop goes live.
+- Canadian local long-code texts can be filtered by carriers. Test a real Canadian cell phone after the Trust Hub approval. Plan B: a verified toll-free number for texting (about $2.15 USD a month per shop). Short codes cost about $1,000 a month.
+- The caller sees the LeadCatcher number as the caller ID on the shop phone when Twilio rings it.
+- If nobody is there to answer the voice questions, the call ends politely and the lead stays in the dashboard.
+- Keep `TWILIO_VALIDATE` at its default (on) in production. The app checks Twilio's request signature.
+- Creating a number costs money. The app blocks a second purchase for a shop and blocks double clicks.
 
 Emergency rule: if a call or message mentions a gas smell, rotten egg or sulfur smell, carbon monoxide alarm, smoke, or fire, the assistant tells the person to leave and call 911 or the gas utility, flags the lead URGENT, and alerts the owner right away. This rule works with or without an AI key. If the caller has no heat and a baby, an infant, an older person, or someone sick at home, the lead is marked urgent, but the assistant does not tell them to call 911.
 
@@ -163,4 +153,13 @@ Render (or any Node.js host):
 - The website widget asks for a phone number during the chat. It has basic spam rate limiting.
 - The AI can make mistakes. Check the conversation in the dashboard before you rely on the details.
 - Free OpenRouter models have daily limits (50 requests a day) and can be slow. Each call turn, text turn, and chat turn is one request.
-- The free Phone Bridge sends texts from one shop phone, using the shop's own SMS plan. It is built for missed-call replies, not bulk texting. A missed call is checked every 10 seconds.
+- The phone service needs Twilio and costs money: about $1–2 per shop a month for the number plus small use fees. There is no free cloud phone service.
+- The dashboard and the public phone demo do not need Twilio. Only real calls and texts need it.
+- The Billing tab does not charge cards. It records payments you receive yourself and moves the next bill date.
+- Sales leads use the public business names and numbers from `prospects.csv` (seeded from `prospects-seed.json`). Call business lines only.
+
+## Billing, add-ons, and sales leads
+
+- **Add-ons:** the built-in add-on is the website chat bot ($49 a month by default; change the price or add new add-ons in **Billing**). Each shop gets only the add-ons you tick for it, in the shop form or in the add-on card.
+- **Bills:** each shop has a one-time setup fee (default $199), a monthly fee (default $249), and a billing start date. The monthly bill is the monthly fee plus that shop's add-ons. **Record monthly payment** stores an invoice with the period and moves the next bill date one month forward. **Undo last payment** removes the newest payment and moves the date back. Setup payments are recorded once. Payments are recorded by hand; the app does not charge cards.
+- **Sales leads:** the 39 shops from `prospects.csv` are seeded from `prospects-seed.json`. Each has a fit score (priority, owner contact, 24/7 or emergency service, owner-run or family-owned, phone, website; "No" and "Do not call" lower it). The list sorts by score, so the best-fit shops are on top. The call script is built from the selected lead's name, city, priority, and fit note. Add your own leads with **Add a sales lead**.

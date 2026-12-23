@@ -2,8 +2,9 @@
 
 /*
  * LeadCatcher for HVAC shops
- * - Main: missed-call text-back (free Phone Bridge app or Twilio) + AI voice
- *   pickup (Twilio) + AI SMS replies
+ * - Main: each shop gets a LeadCatcher number. Calls ring the shop's own
+ *   phone first; missed calls get a text back and AI voice pickup answers
+ *   (Twilio) + AI SMS replies. The shop installs nothing.
  * - Add-on: website chat widget (one-line embed per shop)
  * - Dashboard, phone demo, website chat demo, and install page
  * Zero npm dependencies. Run: node server.js
@@ -47,6 +48,7 @@ const REMOTE_KEY = process.env.STORE_KEY || 'leadcatcher:db';
 
 const TWILIO_SID = process.env.TWILIO_ACCOUNT_SID || '';
 const TWILIO_TOKEN = process.env.TWILIO_AUTH_TOKEN || '';
+const TWILIO_API_BASE = (process.env.TWILIO_API_BASE || 'https://api.twilio.com').replace(/\/+$/, '');
 const AI_KEY = process.env.AI_API_KEY || '';
 const AI_BASE = (process.env.AI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
 const AI_MODEL = process.env.AI_MODEL || 'gpt-4o-mini';
@@ -65,6 +67,85 @@ const DEFAULT_COLOR = '#0b5cab';
 const STOP_WORDS = new Set(['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT']);
 const STATUSES = new Set(['new', 'contacted', 'booked', 'lost']);
 const GITHUB_REPO = process.env.GITHUB_REPO || 'maxtheguybehindyou-hue/leadcatcher-hvac';
+
+// ---------------------------------------------------------------- Twilio account
+
+function twilioConfigured() {
+  return !!(TWILIO_SID && TWILIO_TOKEN);
+}
+
+function twilioHeaders(extra) {
+  return Object.assign(
+    { Authorization: 'Basic ' + Buffer.from(TWILIO_SID + ':' + TWILIO_TOKEN).toString('base64') },
+    extra || {}
+  );
+}
+
+// One place for all Twilio REST calls (numbers, texts, account checks).
+async function twilioRequest(method, pathname, form) {
+  const headers = twilioHeaders(form ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {});
+  const res = await fetch(TWILIO_API_BASE + '/2010-04-01/Accounts/' + encodeURIComponent(TWILIO_SID) + pathname, {
+    method: method,
+    headers: headers,
+    body: form ? new URLSearchParams(form).toString() : undefined,
+    signal: AbortSignal.timeout(15000),
+  });
+  const text = await res.text();
+  let data = {};
+  try { data = JSON.parse(text) || {}; } catch (e) {}
+  return { ok: res.ok, status: res.status, data: data };
+}
+
+function twilioError(result, fallback) {
+  const msg = result && result.data && result.data.message ? String(result.data.message) : '';
+  return cleanStr(msg || fallback, 220);
+}
+
+const provisioningShops = new Set();
+
+// Buy a Canadian number for a shop and point its Voice and SMS webhooks at
+// this app. The shop only needs a normal phone: the LeadCatcher number becomes
+// its phone line, and calls ring the shop's own phone first.
+async function provisionShopNumber(shop, base) {
+  const digits = digitsOnly(shop.phone || '');
+  let area = '';
+  if (digits.length === 11 && digits[0] === '1') area = digits.slice(1, 4);
+  else if (digits.length === 10) area = digits.slice(0, 3);
+  if (!/^[2-9]\d{2}$/.test(area)) area = '';
+
+  async function search(areaCode) {
+    const q = new URLSearchParams({ Limit: '20', SmsEnabled: 'true', VoiceEnabled: 'true' });
+    if (areaCode) q.set('AreaCode', areaCode);
+    return twilioRequest('GET', '/AvailablePhoneNumbers/CA/Local.json?' + q.toString());
+  }
+  let found = [];
+  if (area) {
+    const nearby = await search(area);
+    if (nearby.ok && Array.isArray(nearby.data.available_phone_numbers)) found = nearby.data.available_phone_numbers;
+  }
+  if (!found.length) {
+    const any = await search('');
+    if (!any.ok) throw new Error(twilioError(any, 'Twilio could not search for Canadian numbers'));
+    found = Array.isArray(any.data.available_phone_numbers) ? any.data.available_phone_numbers : [];
+  }
+  if (!found.length) throw new Error('No Canadian numbers are available in Twilio right now. Try again, or buy one in Twilio.');
+
+  const chosen = found[0].phone_number;
+  const enc = encodeURIComponent(shop.id);
+  const bought = await twilioRequest('POST', '/IncomingPhoneNumbers.json', {
+    PhoneNumber: chosen,
+    FriendlyName: cleanStr('LeadCatcher - ' + shop.name, 60),
+    VoiceUrl: base + '/t/' + enc + '/voice',
+    VoiceMethod: 'POST',
+    SmsUrl: base + '/t/' + enc + '/sms',
+    SmsMethod: 'POST',
+  });
+  if (!bought.ok) throw new Error(twilioError(bought, 'Twilio could not buy the number'));
+  return {
+    number: cleanStr(bought.data.phone_number || chosen, 24),
+    sid: cleanStr(bought.data.sid || '', 60),
+  };
+}
 
 // ---------------------------------------------------------------- free Phone Bridge
 
@@ -101,6 +182,41 @@ function drainBridgeOutbox(shopId) {
   return mine.map((m) => ({ id: m.id, to: m.to, body: m.body, kind: m.kind }));
 }
 
+// ---------------------------------------------------------------- add-ons, billing, sales leads
+
+const DEFAULT_ADDONS = [
+  { id: 'webchat', name: 'Website chat bot', price: 49, note: 'Chat bubble on the shop website. Works with the website chat snippet.', builtin: true },
+];
+const PROSPECT_STATUSES = new Set(['Not called', 'No answer', 'Callback', 'Demo booked', 'Emailed', 'YES', 'No', 'Do not call']);
+let PROSPECT_SEED = [];
+try {
+  PROSPECT_SEED = JSON.parse(fs.readFileSync(path.join(__dirname, 'prospects-seed.json'), 'utf8'));
+  if (!Array.isArray(PROSPECT_SEED)) PROSPECT_SEED = [];
+} catch (e) {
+  PROSPECT_SEED = [];
+}
+function defaultAddons() {
+  return DEFAULT_ADDONS.map((a) => Object.assign({}, a));
+}
+function defaultProspects() {
+  return PROSPECT_SEED.map((p, i) => ({
+    id: 'pr_' + String(i + 1).padStart(2, '0'),
+    company: cleanStr(p.company, 120),
+    contact: cleanStr(p.contact, 80),
+    phone: cleanStr(p.phone, 40),
+    city: cleanStr(p.city, 80),
+    province: cleanStr(p.province, 40),
+    priority: [1, 2, 3].includes(Number(p.priority)) ? Number(p.priority) : 3,
+    fitNote: cleanStr(p.fitNote, 300),
+    website: cleanStr(p.website, 200),
+    status: 'Not called',
+    notes: '',
+    calledOn: '',
+    followUp: '',
+    seeded: true,
+  }));
+}
+
 // ---------------------------------------------------------------- storage
 
 function freshDb() {
@@ -122,9 +238,8 @@ function freshDb() {
         greeting: DEFAULT_GREETING,
         color: DEFAULT_COLOR,
         voicePickup: true,
+        ringFirst: true,
         webchatAddon: true,
-        phoneBridge: true,
-        bridgeKey: newBridgeKey(),
         demo: true,
         createdAt: now,
       },
@@ -148,15 +263,70 @@ function normalizeDb(data) {
   if (!Array.isArray(d.leads)) d.leads = [];
   if (!Array.isArray(d.messages)) d.messages = [];
   if (!Array.isArray(d.bridgeOutbox)) d.bridgeOutbox = [];
-  // Shops saved before the phone-first update get the new defaults:
-  // AI voice pickup on, website chat as an add-on (on for the demo shop),
-  // and the free Phone Bridge on for the demo shop.
+  if (!Array.isArray(d.invoices)) d.invoices = [];
+
+  // Add-on catalog: the built-in website chat add-on plus any custom add-ons.
+  if (!Array.isArray(d.addons)) d.addons = [];
+  d.addons = d.addons
+    .filter((a) => a && typeof a.id === 'string' && typeof a.name === 'string')
+    .map((a) => ({
+      id: a.id,
+      name: cleanStr(a.name, 80) || 'Add-on',
+      price: Number.isFinite(Number(a.price)) && Number(a.price) >= 0 ? Math.round(Number(a.price) * 100) / 100 : 0,
+      note: cleanStr(a.note, 200),
+      builtin: a.id === 'webchat',
+    }));
+  if (!d.addons.some((a) => a.id === 'webchat')) d.addons.unshift(defaultAddons()[0]);
+  const addonIds = new Set(d.addons.map((a) => a.id));
+
+  // Sales leads (prospects): seed the 39 shops from prospects.csv once.
+  if (!Array.isArray(d.prospects)) d.prospects = defaultProspects();
+  d.prospects = d.prospects
+    .filter((p) => p && typeof p === 'object')
+    .map((p, i) => ({
+      id: typeof p.id === 'string' && p.id ? p.id : 'pr_' + String(i + 1).padStart(2, '0'),
+      company: cleanStr(p.company, 120) || 'Untitled shop',
+      contact: cleanStr(p.contact, 80),
+      phone: cleanStr(p.phone, 40),
+      city: cleanStr(p.city, 80),
+      province: cleanStr(p.province, 40),
+      priority: [1, 2, 3].includes(Number(p.priority)) ? Number(p.priority) : 3,
+      fitNote: cleanStr(p.fitNote, 300),
+      website: cleanStr(p.website, 200),
+      status: PROSPECT_STATUSES.has(p.status) ? p.status : 'Not called',
+      notes: cleanStr(p.notes, 600),
+      calledOn: cleanStr(p.calledOn, 20),
+      followUp: cleanStr(p.followUp, 20),
+      seeded: !!p.seeded,
+    }));
+
+  // Shops saved before newer updates get the new defaults.
   for (const shop of d.shops) {
     if (typeof shop.voicePickup !== 'boolean') shop.voicePickup = true;
     if (typeof shop.webchatAddon !== 'boolean') shop.webchatAddon = !!shop.demo;
-    if (typeof shop.phoneBridge !== 'boolean') shop.phoneBridge = !!shop.demo;
+    if (typeof shop.phoneBridge !== 'boolean') shop.phoneBridge = false;
+    if (typeof shop.ringFirst !== 'boolean') shop.ringFirst = true;
     if (!shop.bridgeKey) shop.bridgeKey = newBridgeKey();
     if (!shop.voiceGreeting) shop.voiceGreeting = DEFAULT_VOICE_GREETING;
+
+    // Business profile fields.
+    shop.ownerName = cleanStr(shop.ownerName, 80);
+    shop.email = cleanStr(shop.email, 120);
+    shop.address = cleanStr(shop.address, 200);
+    shop.notes = cleanStr(shop.notes, 600);
+
+    // Add-ons per shop. The built-in website chat add-on drives webchatAddon.
+    if (!Array.isArray(shop.addons)) shop.addons = shop.webchatAddon ? ['webchat'] : [];
+    shop.addons = Array.from(new Set(shop.addons.filter((id) => addonIds.has(id))));
+    if (shop.demo && !shop.addons.includes('webchat')) shop.addons.push('webchat');
+    shop.webchatAddon = shop.addons.includes('webchat');
+
+    // Recurring billing fields.
+    shop.setupFee = Number.isFinite(Number(shop.setupFee)) && Number(shop.setupFee) >= 0 ? Math.round(Number(shop.setupFee) * 100) / 100 : (shop.demo ? 0 : 199);
+    shop.monthlyFee = Number.isFinite(Number(shop.monthlyFee)) && Number(shop.monthlyFee) >= 0 ? Math.round(Number(shop.monthlyFee) * 100) / 100 : (shop.demo ? 0 : 249);
+    shop.billingStart = /^\d{4}-\d{2}-\d{2}$/.test(shop.billingStart || '') ? shop.billingStart : (dateStr(shop.createdAt) || todayStr());
+    shop.setupPaid = shop.setupPaid === true;
+    shop.paidUntil = /^\d{4}-\d{2}-\d{2}$/.test(shop.paidUntil || '') ? shop.paidUntil : '';
   }
   return d;
 }
@@ -233,7 +403,7 @@ async function loadDb() {
         console.log('Data loaded from remote store (' + REMOTE_URL + ')');
         return;
       }
-      db = local || freshDb();
+      db = normalizeDb(local || freshDb());
       saveLocalOnly();
       remoteSet(JSON.stringify(db))
         .then(function () { console.log('Remote store was empty: saved starting data'); })
@@ -243,7 +413,7 @@ async function loadDb() {
       console.error('Remote store read failed, using local data:', err.message);
     }
   }
-  db = local || freshDb();
+  db = normalizeDb(local || freshDb());
   saveLocalOnly();
 }
 
@@ -254,6 +424,26 @@ function uid(prefix) {
 }
 function nowIso() {
   return new Date().toISOString();
+}
+function todayStr() {
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function dateStr(iso) {
+  const s = String(iso || '');
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  return '';
+}
+function addMonthsStr(s, n) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || '');
+  if (!m) return '';
+  const y = Number(m[1]);
+  const mo = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const d = new Date(y, mo + n, 1);
+  const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  d.setDate(Math.min(day, last));
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 function normalizePhone(raw) {
   let s = String(raw || '').trim();
@@ -286,11 +476,16 @@ function publicShop(shop) {
   return {
     id: shop.id,
     name: shop.name,
+    ownerName: shop.ownerName || '',
+    email: shop.email || '',
+    address: shop.address || '',
+    notes: shop.notes || '',
     city: shop.city,
     phone: shop.phone,
     hours: shop.hours,
     services: shop.services,
     twilioNumber: shop.twilioNumber,
+    ringFirst: shop.ringFirst !== false,
     alertNumber: shop.alertNumber,
     textBack: shop.textBack,
     emergency: shop.emergency,
@@ -299,12 +494,54 @@ function publicShop(shop) {
     color: shop.color,
     voicePickup: shop.voicePickup !== false,
     webchatAddon: shop.webchatAddon === true,
+    addons: Array.isArray(shop.addons) ? shop.addons.slice() : [],
+    setupFee: Number(shop.setupFee) || 0,
+    monthlyFee: Number(shop.monthlyFee) || 0,
+    billingStart: shop.billingStart || '',
+    setupPaid: shop.setupPaid === true,
+    paidUntil: shop.paidUntil || '',
     phoneBridge: shop.phoneBridge === true,
     bridgeKey: shop.bridgeKey || '',
     bridgeLastSeen: shop.bridgeLastSeen || '',
     demo: !!shop.demo,
     createdAt: shop.createdAt,
   };
+}
+function addonById(id) {
+  return (db.addons || []).find((a) => a.id === id);
+}
+function publicAddon(a) {
+  return { id: a.id, name: a.name, price: Number(a.price) || 0, note: a.note || '', builtin: !!a.builtin };
+}
+function monthlyTotal(shop) {
+  let total = Number(shop.monthlyFee) || 0;
+  for (const id of (shop.addons || [])) {
+    const a = addonById(id);
+    if (a) total += Number(a.price) || 0;
+  }
+  return Math.round(total * 100) / 100;
+}
+function prospectScore(p) {
+  let score = 40;
+  const pr = Number(p.priority) || 3;
+  score += pr === 1 ? 30 : pr === 2 ? 16 : 4;
+  const fit = String(p.fitNote || '').toLowerCase();
+  const contact = String(p.contact || '').toLowerCase();
+  if (contact) score += 6;
+  if (/owner/.test(contact)) score += 4;
+  if (/24\/7|24-hour|24 hour|emergency/.test(fit)) score += 8;
+  if (/owner|family/.test(fit)) score += 5;
+  if (p.phone) score += 5;
+  if (p.website) score += 2;
+  const st = String(p.status || '').toLowerCase();
+  if (st === 'no') score -= 25;
+  if (st === 'do not call') score -= 200;
+  if (st === 'yes') score += 15;
+  if (st === 'demo booked' || st === 'callback' || st === 'emailed') score += 3;
+  return Math.max(0, Math.min(100, score));
+}
+function publicProspect(p) {
+  return Object.assign({}, p, { score: prospectScore(p) });
 }
 function widgetConfig(shop) {
   let color = String(shop.color || DEFAULT_COLOR);
@@ -322,13 +559,33 @@ function widgetConfig(shop) {
 function cleanStr(v, max) {
   return String(v == null ? '' : v).trim().slice(0, max);
 }
+function moneyOr(v, fallback) {
+  if (v === undefined || v === null || v === '') return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return Math.round(n * 100) / 100;
+}
 function shopFromBody(body, base) {
   const b = body || {};
+  const baseAddons = Array.isArray(base.addons) ? base.addons.slice() : [];
+  let addons;
+  if (Array.isArray(b.addons)) {
+    const valid = new Set((db.addons || []).map((a) => a.id));
+    addons = Array.from(new Set(b.addons.map(String).filter((id) => valid.has(id))));
+  } else if (typeof b.webchatAddon === 'boolean') {
+    addons = b.webchatAddon ? Array.from(new Set(baseAddons.concat('webchat'))) : baseAddons.filter((id) => id !== 'webchat');
+  } else {
+    addons = baseAddons;
+  }
   return Object.assign({}, base, {
     name: cleanStr(b.name, 100) || base.name || 'New HVAC Shop',
+    ownerName: b.ownerName !== undefined ? cleanStr(b.ownerName, 80) : (base.ownerName || ''),
+    email: b.email !== undefined ? cleanStr(b.email, 120) : (base.email || ''),
+    address: b.address !== undefined ? cleanStr(b.address, 200) : (base.address || ''),
+    notes: b.notes !== undefined ? cleanStr(b.notes, 600) : (base.notes || ''),
     city: cleanStr(b.city, 80),
     phone: cleanStr(b.phone, 40),
-    twilioNumber: cleanStr(b.twilioNumber, 40),
+    twilioNumber: b.twilioNumber !== undefined ? cleanStr(b.twilioNumber, 40) : (base.twilioNumber || ''),
     alertNumber: cleanStr(b.alertNumber, 40),
     hours: cleanStr(b.hours, 160),
     services: cleanStr(b.services, 400),
@@ -338,8 +595,15 @@ function shopFromBody(body, base) {
     greeting: cleanStr(b.greeting, 300) || DEFAULT_GREETING,
     color: cleanStr(b.color, 20) || DEFAULT_COLOR,
     voicePickup: b.voicePickup !== false,
-    webchatAddon: b.webchatAddon === true,
-    phoneBridge: b.phoneBridge === true,
+    ringFirst: b.ringFirst !== false,
+    addons: addons,
+    webchatAddon: addons.includes('webchat'),
+    phoneBridge: typeof b.phoneBridge === 'boolean' ? b.phoneBridge : base.phoneBridge === true,
+    setupFee: moneyOr(b.setupFee, base.setupFee !== undefined ? base.setupFee : (base.demo ? 0 : 199)),
+    monthlyFee: moneyOr(b.monthlyFee, base.monthlyFee !== undefined ? base.monthlyFee : (base.demo ? 0 : 249)),
+    billingStart: /^\d{4}-\d{2}-\d{2}$/.test(b.billingStart || '') ? b.billingStart : (base.billingStart || todayStr()),
+    setupPaid: base.setupPaid === true,
+    paidUntil: base.paidUntil || '',
   });
 }
 
@@ -347,9 +611,10 @@ function shopFromBody(body, base) {
 
 async function sendSms(shop, to, body, live) {
   if (!to) return { ok: false, skipped: true };
-  // Free Phone Bridge: the shop's Android phone sends the text from its own
-  // SIM. The message waits in the outbox until the bridge app picks it up.
-  if (shop.phoneBridge) {
+  const useTwilio = twilioConfigured() && !!shop.twilioNumber;
+  // Free Phone Bridge fallback (legacy): only when Twilio is not set up for
+  // the shop. The shop's Android phone sends the text from its own SIM.
+  if (shop.phoneBridge && !useTwilio) {
     queueBridgeSms(shop.id, to, body, 'sms');
     return { ok: true, bridge: true };
   }
@@ -357,22 +622,14 @@ async function sendSms(shop, to, body, live) {
     console.log('[demo SMS -> ' + to + '] ' + body);
     return { ok: true, simulated: true };
   }
-  if (!TWILIO_SID || !TWILIO_TOKEN || !shop.twilioNumber) {
+  if (!useTwilio) {
     console.error('Cannot send SMS: Twilio env vars or shop Twilio number missing');
     return { ok: false, error: 'not configured' };
   }
   try {
-    const form = new URLSearchParams({ To: to, From: shop.twilioNumber, Body: body });
-    const res = await fetch('https://api.twilio.com/2010-04-01/Accounts/' + TWILIO_SID + '/Messages.json', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Basic ' + Buffer.from(TWILIO_SID + ':' + TWILIO_TOKEN).toString('base64'),
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: form.toString(),
-    });
+    const res = await twilioRequest('POST', '/Messages.json', { To: to, From: shop.twilioNumber, Body: body });
     if (!res.ok) {
-      console.error('Twilio send failed', res.status, await res.text());
+      console.error('Twilio send failed', res.status, twilioError(res, ''));
       return { ok: false };
     }
     return { ok: true };
@@ -530,6 +787,40 @@ async function beginVoicePickup(shop, callSid, rawFrom) {
   });
   saveDb();
   return lead;
+}
+
+function voiceStepUrl(req, shop) {
+  return baseUrlFor(req) + '/t/' + encodeURIComponent(shop.id) + '/voice-step';
+}
+
+// The shop phone did not answer (or the shop has no ring-first phone): text
+// the caller back, and with AI voice pickup on, start the spoken chat.
+async function voiceHandleMissed(shop, req, callSid, from) {
+  if (shop.voicePickup === false) {
+    try {
+      await handleMissedCall(shop, from, true);
+    } catch (e) {
+      console.error('Missed call handler failed', e.message);
+    }
+    return voiceSayXml('Sorry we missed your call. We just sent you a text message. Please reply to that text and we will help you. Goodbye.');
+  }
+  let ended = null;
+  try {
+    ended = await beginVoicePickup(shop, callSid || 'call_' + Date.now(), from);
+  } catch (e) {
+    console.error('Voice pickup start failed', e.message);
+  }
+  if (!ended) return voiceSayXml('Sorry we missed your call. Please call us back in a moment. Goodbye.');
+  return voiceGatherXml(voiceStepUrl(req, shop), voiceGreetingFor(shop));
+}
+
+// Ring the shop's own phone first (iPhone, Android, or landline). If nobody
+// answers, Twilio calls /voice-after and the missed-call flow starts.
+function voiceRingFirstXml(req, shop) {
+  const dest = normalizePhone(shop.phone || '');
+  if (digitsOnly(dest).length < 10) return '';
+  const actionUrl = baseUrlFor(req) + '/t/' + encodeURIComponent(shop.id) + '/voice-after';
+  return '<Response><Dial timeout="15" action="' + escapeXml(actionUrl) + '" method="POST"><Number>' + escapeXml(dest) + '</Number></Dial></Response>';
 }
 
 // ---------------------------------------------------------------- AI
@@ -1135,30 +1426,19 @@ async function checkDbStatus() {
 }
 
 async function checkPhoneStatus() {
-  const base = { id: 'phone', name: 'AI voice pickup (Twilio, optional)', what: 'Twilio number answers missed calls by voice' };
-  if (!TWILIO_SID || !TWILIO_TOKEN) return Object.assign({}, base, { ok: false, detail: 'Not connected. AI voice pickup needs Twilio (about $1-2 a month). Text back is free with the Phone Bridge app.' });
+  const base = { id: 'phone', name: 'Phone service (LeadCatcher numbers)', what: 'Twilio account and managed shop numbers' };
+  const numbers = db.shops.filter((s) => s.twilioNumber).length;
+  if (!twilioConfigured()) return Object.assign({}, base, { ok: false, detail: 'Not connected. Add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN on Render. Cost is about $1-2 per shop each month.' });
   try {
-    const res = await fetch('https://api.twilio.com/2010-04-01/Accounts/' + encodeURIComponent(TWILIO_SID) + '.json', {
-      headers: { Authorization: 'Basic ' + Buffer.from(TWILIO_SID + ':' + TWILIO_TOKEN).toString('base64') },
+    const res = await fetch(TWILIO_API_BASE + '/2010-04-01/Accounts/' + encodeURIComponent(TWILIO_SID) + '.json', {
+      headers: twilioHeaders(),
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return Object.assign({}, base, { ok: false, detail: 'Twilio rejected the keys (HTTP ' + res.status + ')' });
-    return Object.assign({}, base, { ok: true, detail: 'Connected · AI voice pickup is on for shops that forward calls to their Twilio number' });
+    return Object.assign({}, base, { ok: true, detail: 'Connected · ' + numbers + ' LeadCatcher number' + (numbers === 1 ? '' : 's') + ' in use · calls ring the shop phone first, then AI/text back catches missed calls' });
   } catch (e) {
     return Object.assign({}, base, { ok: false, detail: 'Could not reach Twilio (' + e.message + ')' });
   }
-}
-
-function checkBridgeStatus() {
-  const base = { id: 'bridge', name: 'Phone Bridge app (free text back)', what: 'Shop Android phone sends texts and shows alerts' };
-  const enabled = db.shops.filter((s) => s.phoneBridge);
-  if (!enabled.length) return Object.assign({}, base, { ok: false, detail: 'Off for all shops. Turn it on in Shops, then install the free Phone Bridge app.' });
-  const now = Date.now();
-  const paired = enabled.filter((s) => s.bridgeLastSeen && now - Date.parse(s.bridgeLastSeen) < 15 * 60 * 1000);
-  if (paired.length) {
-    return Object.assign({}, base, { ok: true, detail: 'Connected · ' + paired.length + ' shop phone' + (paired.length === 1 ? '' : 's') + ' paired · text back, AI texts, and owner alerts are on' });
-  }
-  return Object.assign({}, base, { ok: false, detail: 'On for ' + enabled.length + ' shop' + (enabled.length === 1 ? '' : 's') + ', but no phone checked in lately. Open the Phone Bridge app on the shop phone.' });
 }
 
 async function checkCodeStatus() {
@@ -1181,13 +1461,12 @@ async function buildStatus(force) {
     Promise.resolve({
       id: 'app',
       name: 'LeadCatcher app',
-      what: 'Phone service, website chat add-on, and dashboard on Render',
+      what: 'Managed shop numbers, website chat add-on, and dashboard on Render',
       ok: true,
       detail: 'Online · ' + (AI_KEY ? 'AI replies on' : 'guided questions only') + ' · ' + (remoteEnabled() ? 'leads saved to the cloud store' : 'leads saved to the local file only'),
     }),
     checkAiStatus(),
     checkDbStatus(),
-    Promise.resolve(checkBridgeStatus()),
     checkPhoneStatus(),
     checkCodeStatus(),
   ]);
@@ -1347,25 +1626,21 @@ async function handler(req, res) {
     // on, the assistant also answers the call and takes the lead.
     if (action === 'voice') {
       const from = params.From || params.Caller || '';
-      if (!shop.voicePickup) {
-        try {
-          await handleMissedCall(shop, from, true);
-        } catch (e) {
-          console.error('Missed call handler failed', e.message);
-        }
-        return sendTwiml(res, voiceSayXml('Sorry we missed your call. We just sent you a text message. Please reply to that text and we will help you. Goodbye.'));
+      // Normal setup: the LeadCatcher number rings the shop's own phone first.
+      if (shop.ringFirst !== false) {
+        const ringXml = voiceRingFirstXml(req, shop);
+        if (ringXml) return sendTwiml(res, ringXml);
       }
-      let ended = null;
-      try {
-        ended = await beginVoicePickup(shop, params.CallSid || 'call_' + Date.now(), from);
-      } catch (e) {
-        console.error('Voice pickup start failed', e.message);
-      }
-      if (!ended) {
-        return sendTwiml(res, voiceSayXml('Sorry we missed your call. Please call us back in a moment. Goodbye.'));
-      }
-      const stepUrl = baseUrlFor(req) + '/t/' + encodeURIComponent(shop.id) + '/voice-step';
-      return sendTwiml(res, voiceGatherXml(stepUrl, voiceGreetingFor(shop)));
+      // No ring-first phone, or ring-first is off: catch the call now.
+      return sendTwiml(res, await voiceHandleMissed(shop, req, params.CallSid, from));
+    }
+    // Twilio calls this after the shop's phone stops ringing.
+    if (action === 'voice-after') {
+      const status = String(params.DialCallStatus || '').toLowerCase();
+      const from = params.From || params.Caller || '';
+      // The shop answered the call, so there is nothing to catch.
+      if (status === 'completed' || status === 'answered') return sendTwiml(res, '<Response><Hangup/></Response>');
+      return sendTwiml(res, await voiceHandleMissed(shop, req, params.CallSid, from));
     }
     // Each caller answer comes back here as text (Twilio speech recognition).
     if (action === 'voice-step') {
@@ -1484,7 +1759,7 @@ async function handler(req, res) {
   // ---------------- dashboard API (protected)
   if (pathname.startsWith('/api/')) {
     if (pathname === '/api/health' && method === 'GET') {
-      return sendJson(res, 200, { ok: true, ai: !!AI_KEY, twilio: !!(TWILIO_SID && TWILIO_TOKEN), remoteStore: remoteEnabled(), voicePickup: true, bridge: true });
+      return sendJson(res, 200, { ok: true, ai: !!AI_KEY, twilio: twilioConfigured(), remoteStore: remoteEnabled(), voicePickup: true, numbers: true });
     }
     if (!authorized(req)) return sendJson(res, 401, { error: 'locked' });
 
@@ -1510,6 +1785,9 @@ async function handler(req, res) {
         shops: db.shops.map(publicShop),
         leads: leads,
         stats: stats,
+        addons: db.addons.map(publicAddon),
+        prospects: db.prospects.map(publicProspect),
+        invoices: db.invoices.slice().sort((a, b) => String(b.paidAt).localeCompare(String(a.paidAt))),
         config: {
           ai: !!AI_KEY,
           aiTimeoutSec: AI_TIMEOUT_MS / 1000,
@@ -1562,6 +1840,231 @@ async function handler(req, res) {
       return sendJson(res, 200, { shop: publicShop(shop) });
     }
 
+    // Buy a LeadCatcher number for a shop and connect its webhooks. This is
+    // the only phone step the operator needs: the shop does nothing.
+    const numberMatch = pathname.match(/^\/api\/shops\/([^/]+)\/number$/);
+    if (numberMatch) {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+      const shop = getShop(decodeURIComponent(numberMatch[1]));
+      if (!shop) return sendJson(res, 404, { error: 'Shop not found' });
+      if (shop.twilioNumber) return sendJson(res, 400, { error: 'This shop already has a LeadCatcher number: ' + shop.twilioNumber });
+      if (!twilioConfigured()) return sendJson(res, 400, { error: 'Twilio is not connected yet. Add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN on Render first.' });
+      if (provisioningShops.has(shop.id)) return sendJson(res, 409, { error: 'Already getting a number for this shop. Wait a few seconds.' });
+      provisioningShops.add(shop.id);
+      try {
+        const bought = await provisionShopNumber(shop, BASE_URL || baseUrlFor(req));
+        shop.twilioNumber = bought.number;
+        shop.twilioNumberSid = bought.sid;
+        shop.phoneBridge = false;
+        shop.updatedAt = nowIso();
+        saveDb();
+        statusCache = { at: 0, data: null };
+        return sendJson(res, 200, { ok: true, shop: publicShop(shop), number: shop.twilioNumber });
+      } catch (e) {
+        return sendJson(res, 400, { error: cleanStr(e.message || 'Could not get a number from Twilio', 220) });
+      } finally {
+        provisioningShops.delete(shop.id);
+      }
+    }
+
+    // ---------------- Sales leads (prospects) ----------------
+
+    if (pathname === '/api/prospects' && method === 'POST') {
+      const body = parseJson(await readBody(req, 32 * 1024));
+      if (!body || !cleanStr(body.company, 120)) return sendJson(res, 400, { error: 'Company name is required' });
+      const p = {
+        id: uid('pr'),
+        company: cleanStr(body.company, 120),
+        contact: cleanStr(body.contact, 80),
+        phone: cleanStr(body.phone, 40),
+        city: cleanStr(body.city, 80),
+        province: cleanStr(body.province, 40),
+        priority: [1, 2, 3].includes(Number(body.priority)) ? Number(body.priority) : 3,
+        fitNote: cleanStr(body.fitNote, 300),
+        website: cleanStr(body.website, 200),
+        status: 'Not called',
+        notes: '',
+        calledOn: '',
+        followUp: '',
+        seeded: false,
+        createdAt: nowIso(),
+      };
+      db.prospects.push(p);
+      saveDb();
+      return sendJson(res, 200, { prospect: publicProspect(p) });
+    }
+
+    const prospectMatch = pathname.match(/^\/api\/prospects\/([^/]+)$/);
+    if (prospectMatch) {
+      const p = db.prospects.find((x) => x.id === decodeURIComponent(prospectMatch[1]));
+      if (!p) return sendJson(res, 404, { error: 'Sales lead not found' });
+      if (method === 'PATCH') {
+        const body = parseJson(await readBody(req, 32 * 1024));
+        if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
+        if (body.status !== undefined) {
+          if (!PROSPECT_STATUSES.has(body.status)) return sendJson(res, 400, { error: 'Bad status' });
+          p.status = body.status;
+        }
+        if (body.company !== undefined) {
+          const v = cleanStr(body.company, 120);
+          if (!v) return sendJson(res, 400, { error: 'Company name is required' });
+          p.company = v;
+        }
+        if (body.contact !== undefined) p.contact = cleanStr(body.contact, 80);
+        if (body.phone !== undefined) p.phone = cleanStr(body.phone, 40);
+        if (body.city !== undefined) p.city = cleanStr(body.city, 80);
+        if (body.province !== undefined) p.province = cleanStr(body.province, 40);
+        if (body.priority !== undefined) {
+          const pr = Number(body.priority);
+          if ([1, 2, 3].includes(pr)) p.priority = pr;
+        }
+        if (body.fitNote !== undefined) p.fitNote = cleanStr(body.fitNote, 300);
+        if (body.website !== undefined) p.website = cleanStr(body.website, 200);
+        if (body.notes !== undefined) p.notes = cleanStr(body.notes, 600);
+        if (body.calledOn !== undefined) p.calledOn = cleanStr(body.calledOn, 20);
+        if (body.followUp !== undefined) p.followUp = cleanStr(body.followUp, 20);
+        p.updatedAt = nowIso();
+        saveDb();
+        return sendJson(res, 200, { prospect: publicProspect(p) });
+      }
+      if (method === 'DELETE') {
+        db.prospects = db.prospects.filter((x) => x.id !== p.id);
+        saveDb();
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    // ---------------- Add-ons ----------------
+
+    if (pathname === '/api/addons' && method === 'POST') {
+      const body = parseJson(await readBody(req, 16 * 1024));
+      if (!body || !cleanStr(body.name, 80)) return sendJson(res, 400, { error: 'Add-on name is required' });
+      const addon = {
+        id: uid('ad'),
+        name: cleanStr(body.name, 80),
+        price: moneyOr(body.price, 0),
+        note: cleanStr(body.note, 200),
+        builtin: false,
+      };
+      db.addons.push(addon);
+      saveDb();
+      return sendJson(res, 200, { addon: publicAddon(addon) });
+    }
+
+    const addonAssignMatch = pathname.match(/^\/api\/addons\/([^/]+)\/assign$/);
+    if (addonAssignMatch) {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+      const addon = db.addons.find((a) => a.id === decodeURIComponent(addonAssignMatch[1]));
+      if (!addon) return sendJson(res, 404, { error: 'Add-on not found' });
+      const body = parseJson(await readBody(req, 16 * 1024));
+      if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
+      const shop = getShop(cleanStr(body.shopId, 80));
+      if (!shop) return sendJson(res, 404, { error: 'Shop not found' });
+      if (shop.demo) return sendJson(res, 400, { error: 'The demo shop is not billed.' });
+      if (!Array.isArray(shop.addons)) shop.addons = [];
+      const on = body.on === true;
+      if (on) {
+        if (!shop.addons.includes(addon.id)) shop.addons.push(addon.id);
+      } else {
+        shop.addons = shop.addons.filter((id) => id !== addon.id);
+      }
+      shop.webchatAddon = shop.addons.includes('webchat');
+      shop.updatedAt = nowIso();
+      saveDb();
+      return sendJson(res, 200, { shop: publicShop(shop) });
+    }
+
+    const addonMatch = pathname.match(/^\/api\/addons\/([^/]+)$/);
+    if (addonMatch) {
+      const addon = db.addons.find((a) => a.id === decodeURIComponent(addonMatch[1]));
+      if (!addon) return sendJson(res, 404, { error: 'Add-on not found' });
+      if (method === 'PATCH') {
+        const body = parseJson(await readBody(req, 16 * 1024));
+        if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
+        if (body.name !== undefined) {
+          const v = cleanStr(body.name, 80);
+          if (!v) return sendJson(res, 400, { error: 'Add-on name is required' });
+          addon.name = v;
+        }
+        if (body.price !== undefined) {
+          const n = Number(body.price);
+          if (!Number.isFinite(n) || n < 0) return sendJson(res, 400, { error: 'Enter a valid monthly price' });
+          addon.price = Math.round(n * 100) / 100;
+        }
+        if (body.note !== undefined) addon.note = cleanStr(body.note, 200);
+        saveDb();
+        return sendJson(res, 200, { addon: publicAddon(addon) });
+      }
+      if (method === 'DELETE') {
+        if (addon.id === 'webchat') return sendJson(res, 400, { error: 'The website chat add-on is built in. You can change its price, but not delete it.' });
+        db.addons = db.addons.filter((a) => a.id !== addon.id);
+        for (const s of db.shops) {
+          if (Array.isArray(s.addons)) {
+            s.addons = s.addons.filter((id) => id !== addon.id);
+            s.webchatAddon = s.addons.includes('webchat');
+          }
+        }
+        saveDb();
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    // ---------------- Recurring bills (payments and invoices) ----------------
+
+    const shopPayMatch = pathname.match(/^\/api\/shops\/([^/]+)\/payments$/);
+    if (shopPayMatch) {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+      const shop = getShop(decodeURIComponent(shopPayMatch[1]));
+      if (!shop) return sendJson(res, 404, { error: 'Shop not found' });
+      if (shop.demo) return sendJson(res, 400, { error: 'The demo shop is not billed.' });
+      const body = parseJson(await readBody(req, 16 * 1024));
+      if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
+      const now = nowIso();
+      if (body.kind === 'setup') {
+        if (shop.setupPaid) return sendJson(res, 400, { error: 'The setup fee is already paid for this shop.' });
+        shop.setupPaid = true;
+        shop.setupPaidAt = now;
+        const inv = { id: uid('inv'), shopId: shop.id, kind: 'setup', amount: Number(shop.setupFee) || 0, paidAt: now, note: 'Setup fee' };
+        db.invoices.push(inv);
+        saveDb();
+        return sendJson(res, 200, { shop: publicShop(shop), invoice: inv });
+      }
+      if (body.kind === 'monthly') {
+        const amount = monthlyTotal(shop);
+        if (amount <= 0) return sendJson(res, 400, { error: 'This shop has no monthly fee set.' });
+        const start = shop.paidUntil || shop.billingStart || todayStr();
+        const end = addMonthsStr(start, 1);
+        if (!end) return sendJson(res, 400, { error: 'Set a billing start date for this shop first.' });
+        shop.paidUntil = end;
+        const inv = { id: uid('inv'), shopId: shop.id, kind: 'monthly', amount, periodStart: start, periodEnd: end, paidAt: now, note: 'Monthly bill' };
+        db.invoices.push(inv);
+        saveDb();
+        return sendJson(res, 200, { shop: publicShop(shop), invoice: inv });
+      }
+      return sendJson(res, 400, { error: 'Unknown payment type' });
+    }
+
+    const invMatch = pathname.match(/^\/api\/invoices\/([^/]+)$/);
+    if (invMatch) {
+      if (method !== 'DELETE') return sendJson(res, 405, { error: 'Method not allowed' });
+      const inv = db.invoices.find((i) => i.id === decodeURIComponent(invMatch[1]));
+      if (!inv) return sendJson(res, 404, { error: 'Payment not found' });
+      const shop = getShop(inv.shopId);
+      db.invoices = db.invoices.filter((i) => i.id !== inv.id);
+      if (shop) {
+        if (inv.kind === 'setup') {
+          shop.setupPaid = false;
+          shop.setupPaidAt = '';
+        }
+        if (inv.kind === 'monthly') {
+          const ends = db.invoices.filter((i) => i.shopId === shop.id && i.kind === 'monthly' && i.periodEnd).map((i) => i.periodEnd).sort();
+          shop.paidUntil = ends.length ? ends[ends.length - 1] : '';
+        }
+      }
+      saveDb();
+      return sendJson(res, 200, { shop: shop ? publicShop(shop) : null });
+    }
+
     const shopMatch = pathname.match(/^\/api\/shops\/([^/]+)$/);
     if (shopMatch) {
       const shop = getShop(decodeURIComponent(shopMatch[1]));
@@ -1582,6 +2085,7 @@ async function handler(req, res) {
         db.leads = db.leads.filter((l) => l.shopId !== shop.id);
         db.messages = db.messages.filter((m) => m.shopId !== shop.id && !leadIds.has(m.leadId));
         db.bridgeOutbox = (db.bridgeOutbox || []).filter((m) => m.shopId !== shop.id);
+        db.invoices = (db.invoices || []).filter((i) => i.shopId !== shop.id);
         saveDb();
         return sendJson(res, 200, { ok: true });
       }
@@ -1635,6 +2139,6 @@ loadDb().then(function () {
   server.listen(PORT, '0.0.0.0', () => {
     console.log('LeadCatcher running on port ' + PORT);
     console.log('Storage: ' + (remoteEnabled() ? 'remote store + local backup' : 'local file only'));
-    console.log('AI replies: ' + (AI_KEY ? 'ON' : 'OFF (guided fallback)') + ' | Phone Bridge (free text back): ON' + ' | Twilio AI voice pickup: ' + (TWILIO_SID && TWILIO_TOKEN ? 'ON' : 'OFF (optional)'));
+    console.log('AI replies: ' + (AI_KEY ? 'ON' : 'OFF (guided fallback)') + ' | Twilio phone service (LeadCatcher numbers): ' + (twilioConfigured() ? 'ON' : 'OFF (add Twilio keys)'));
   });
 });
