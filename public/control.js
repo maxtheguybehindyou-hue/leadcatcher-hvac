@@ -335,7 +335,7 @@
       b.classList.toggle('active', b.getAttribute('data-channel') === ch);
     });
     $('channelNote').textContent = CHANNEL_NOTE[ch];
-    $('testInput').placeholder = ch === 'sms' ? 'Type a caller message…' : 'Type a visitor message…';
+    $('testInput').placeholder = ch === 'voice' ? 'Type what the caller says…' : ch === 'sms' ? 'Type a caller message…' : 'Type a visitor message…';
     renderQuick();
     await newTestChat();
   }
