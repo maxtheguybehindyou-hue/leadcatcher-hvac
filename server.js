@@ -395,15 +395,93 @@ async function handleMissedCall(shop, rawFrom, live) {
 
 // ---------------------------------------------------------------- AI
 
+// Words that almost never belong to a caller's name. This stops a full
+// sentence such as "can you come tomorrow?" from being saved as a name.
+const NAME_STOP = new Set([
+  'can', 'could', 'would', 'should', 'do', 'does', 'did', 'is', 'are', 'was', 'were', 'am',
+  'how', 'what', 'when', 'where', 'why', 'who', 'my', 'your', 'the', 'a', 'an', 'you', 'we', 'us',
+  'please', 'thanks', 'thank', 'hi', 'hello', 'hey', 'yes', 'no', 'ok', 'okay', 'sure', 'maybe',
+  'tomorrow', 'today', 'tonight', 'soon', 'now', 'later', 'help', 'need', 'want', 'fix', 'come',
+  'cost', 'price', 'pricing', 'much', 'quote', 'estimate', 'there', 'that', 'this', 'it', 'have',
+  'has', 'know', 'like', 'not', 'still', 'just', 'also', 'fine', 'good', 'working', 'broken',
+  'heat', 'cool', 'cooling', 'heating', 'ac', 'furnace', 'weather', 'time', 'day', 'week',
+  'morning', 'afternoon', 'evening', 'speaking', 'calling', 'here', 'interested', 'looking',
+]);
+const COST_RE = /\b(how much|cost|price|pricing|charge|quote|estimate|fee|pay)\b/i;
+const SCHEDULE_RE = /\b(tomorrow|today|tonight|soon|asap|when|what time|schedule|appointment|available|availability|come|visit)\b/i;
+
+function looksLikeName(value) {
+  const s = cleanStr(value, 60).replace(/[.!?,;:]+$/g, '').trim();
+  if (s.length < 2) return '';
+  const words = s.split(/\s+/).filter(Boolean);
+  if (words.length > 4) return '';
+  if (/[\d?@#$%^&*()[\]{}<>/\\|+=]/.test(s)) return '';
+  const lower = words.map((w) => w.toLowerCase().replace(/[^a-z'-]/g, ''));
+  if (lower.some((w) => !w || NAME_STOP.has(w))) return '';
+  return s;
+}
+
+// Pull a name out of common replies such as "I am Sarah", "my name is
+// Sarah", "Sarah here" or "Sarah, 123 Main St".
+function extractName(text) {
+  let s = cleanStr(text, 80).replace(/[.!?,;:]+$/g, '').trim();
+  if (!s) return '';
+  s = s
+    .replace(/^(?:hi|hello|hey)[,!\s]+/i, '')
+    .replace(/^(?:my\s+name(?:'s|\s+is)|the\s+name(?:'s|\s+is)|name(?:'s|\s+is))\s+/i, '')
+    .replace(/^(?:i\s+am|i'm|im|this\s+is|it(?:'s|\s+is)|call\s+me|you\s+can\s+call\s+me)\s+/i, '')
+    .trim();
+  s = s.split(/\s+and\s+/i)[0].split(',')[0].trim();
+  s = s.replace(/\s+(?:here|speaking|calling)$/i, '').trim();
+  return looksLikeName(s);
+}
+
+function isGreeting(text) {
+  return /^(hi|hello|hey|howdy|good\s+(morning|afternoon|evening))[\s!.,]*$/i.test(cleanStr(text, 80));
+}
+
+function leadComplete(lead, channel) {
+  const need = channel === 'sms' ? ['name', 'address'] : ['name', 'phone', 'address'];
+  return need.every((k) => !!lead[k]);
+}
+
+// Save details the caller typed, even when the AI did not return JSON.
+// Only fills empty fields and only accepts text that looks like a real name.
+function harvestLeadFields(lead, body, channel) {
+  const raw = String(body || '');
+  const text = cleanStr(raw, 300);
+  if (!lead.phone) {
+    const m = raw.match(/(?:\+?1[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}/);
+    if (m) lead.phone = normalizePhone(m[0]);
+  }
+  if (!lead.name) {
+    const n = extractName(text);
+    if (n) lead.name = n;
+  }
+  if (!lead.address) {
+    const a = text.match(/\b\d{1,6}\s+(?:[A-Za-z0-9.'-]+\s+){1,6}(?:street|st|road|rd|avenue|ave|drive|dr|lane|ln|way|court|ct|boulevard|blvd|crescent|cres|place|pl|terrace|ter|highway|hwy|circle|cir)\b[^,.;\n]{0,60}(?:,\s*[A-Za-z .'-]{2,40})?/i);
+    if (a) lead.address = cleanStr(a[0], 200);
+  }
+  if (/\b(yes|urgent|emergency|right now|asap|today|tonight|no heat|no ac|no cool|cooling|freezing|hot|baby|infant|elderly)\b/i.test(raw)) {
+    lead.urgent = true;
+  }
+  if (leadComplete(lead, channel) && !lead.issue) {
+    const first = db.messages.find((m) => m.leadId === lead.id && m.direction === 'in' && !isGreeting(m.body));
+    if (first) lead.issue = cleanStr(first.body, 300);
+  }
+}
+
 function applyAiResult(lead, r) {
-  if (r.name && !lead.name) lead.name = cleanStr(r.name, 80);
-  if (r.address && !lead.address) lead.address = cleanStr(r.address, 200);
-  if (r.issue && !lead.issue) lead.issue = cleanStr(r.issue, 300);
-  if (r.phone && !lead.phone && digitsOnly(r.phone).length >= 7) {
+  if (!lead.name && r.name) {
+    const n = extractName(r.name);
+    if (n) lead.name = n;
+  }
+  if (!lead.address && r.address) lead.address = cleanStr(r.address, 200);
+  if (!lead.issue && r.issue) lead.issue = cleanStr(r.issue, 300);
+  if (!lead.phone && r.phone && digitsOnly(r.phone).length >= 7) {
     lead.phone = normalizePhone(r.phone);
   }
   if (r.urgent === true) lead.urgent = true;
-  if (r.done === true) lead.done = true;
 }
 
 function parseAiJson(text) {
@@ -438,6 +516,16 @@ function parseAiJson(text) {
   return null;
 }
 
+// If the model skips the JSON wrapper but writes a normal reply, keep the
+// reply instead of throwing it away for the guided fallback.
+function extractPlainReply(text) {
+  let s = cleanStr(text, 1200).replace(/^```[a-z]*\s*/i, '').replace(/\s*```$/, '').trim();
+  if (!s) return '';
+  if (/^[\[{]/.test(s) || /"reply"\s*:/.test(s)) return '';
+  if (s.length > 600) s = s.slice(0, 600);
+  return s;
+}
+
 const AI_TIMEOUT_MS = 15000;
 // Counts chats where the AI was on but did not give a usable reply in time.
 const aiStatus = { fallbacks: 0, lastFallbackAt: null };
@@ -457,21 +545,28 @@ async function askAi(shop, lead, channel, body, history) {
     'Services: ' + (shop.services || 'heating and cooling') + '.',
     'Known caller details: name="' + (lead.name || '') + '", phone="' + (lead.phone || '') + '", address="' + (lead.address || '') + '", issue="' + (lead.issue || '') + '", urgent=' + (!!lead.urgent) + ', done=' + (!!lead.done) + '.',
     'Your job: collect the caller\'s name, phone number (website chat only, if not known), service address, what they need, and whether it is urgent.',
-    'Sound warm, calm, and caring, like a kind person who answers the phone at a local family business. Show real empathy.',
-    'When the caller shares a problem (no heat, no AC, broken furnace, leak, worry about cost), start with one short, sincere line that shows you care, like "That sounds really frustrating. I am sorry you are dealing with that." or "Oh no, that is the worst time for a furnace to quit." Then ask your question. Change the words each time; never repeat the same line twice in a chat.',
+    'Sound warm, calm, and caring, like a kind person who answers the phone at a local family business.',
+    'Answer the caller\'s question in one short, plain line before you ask your question. Only show empathy when the caller has described a real problem. Never apologize for a problem they have not mentioned.',
+    'When the caller shares a problem (no heat, no AC, broken furnace, leak, no hot water), start with one short, sincere line that shows you care, like "That sounds really frustrating. I am sorry you are dealing with that." or "Oh no, that is the worst time for a furnace to quit." Then ask your question. Change the words each time; never repeat the same line twice in a chat.',
     'Use the caller\'s first name once you know it, and reassure them that the team will take good care of them.',
     'Keep it natural and human. Short sentences. No slang, no scripts, no corporate talk. Do not overdo it: one warm line, then one clear question.',
-    'Ask for one missing item per reply. Keep replies under 40 words. Use plain text. No emojis. No prices. Do not promise exact appointment times.',
+    'Ask for one missing item per reply. Keep replies under 40 words. Use plain text in the reply field. No emojis. No prices. Do not promise exact appointment times; say the team will confirm a time.',
+    'If the caller asks something you cannot know (exact price, exact arrival time, or anything not about heating or cooling), say so kindly in one short line.',
     'If the caller mentions a gas smell, a rotten egg or sulfur smell, a carbon monoxide alarm, smoke, or fire: set urgent true and tell them to leave the building and call 911 or their gas utility right now. Sound worried for their safety, but stay calm and clear.',
     'If the caller has no heat and a baby, an infant, an older person, or someone sick at home, set urgent true. Sound caring and say the team will treat it as a priority. Do not tell them to call 911 unless there is a gas, smoke, or fire danger.',
     'When you have name, issue, address, and phone, set done true and tell them warmly that the team will contact them to confirm.',
     'If done is already true, answer briefly and kindly and remind them the team will follow up.',
+    'Only set name when the caller clearly says their name. Never put a sentence, a question, or a guess in the name field; leave it empty if you are not sure.',
     'Return ONLY valid JSON in this exact shape: {"reply":"...","name":"","phone":"","address":"","issue":"","urgent":false,"done":false}',
+    'Your entire answer must be that one JSON object. Never write plain text outside it.',
     'Use empty strings for fields you do not know. Never invent details the caller did not give.',
   ].join('\n');
   const msgs = [{ role: 'system', content: system }];
+  // Earlier bot turns go back as JSON, so the model keeps using the JSON
+  // shape instead of copying plain prose and breaking the parser.
   for (const m of history) {
-    msgs.push({ role: m.direction === 'in' ? 'user' : 'assistant', content: m.body });
+    if (m.direction === 'in') msgs.push({ role: 'user', content: cleanStr(m.body, 500) });
+    else msgs.push({ role: 'assistant', content: JSON.stringify({ reply: cleanStr(m.body, 500) }) });
   }
   msgs.push({ role: 'user', content: body });
   try {
@@ -495,6 +590,11 @@ async function askAi(shop, lead, channel, body, history) {
     const text = choice && choice.message && choice.message.content;
     const parsed = parseAiJson(text);
     if (!parsed) {
+      const plain = extractPlainReply(text);
+      if (plain) {
+        console.error('AI answered in plain text; using it as the reply');
+        return { reply: plain, name: '', phone: '', address: '', issue: '', urgent: false, done: false, plainText: true };
+      }
       console.error('AI reply was not usable JSON (finish=' + (choice && choice.finish_reason) + '): ' + String(text || '').replace(/\s+/g, ' ').slice(0, 160));
     }
     return parsed;
@@ -516,7 +616,7 @@ const FLOWS = {
 };
 
 function nextQuestion(step) {
-  if (step === 'name') return "What's your name?";
+  if (step === 'name') return "What's your name, please?";
   if (step === 'phone') return "What's the best phone number for the team to reach you?";
   if (step === 'address') return "What's the service address (street and city)?";
   if (step === 'urgency') return 'Is this urgent (no heat or no AC right now), or can it wait for a scheduled visit?';
@@ -545,38 +645,63 @@ function fallbackReply(shop, lead, body, channel) {
     if (shop.phone) reply += ' If you need help right now, call ' + shop.phone + '.';
     return reply;
   };
+  // The caller said something else while we still need a name. Answer them
+  // like a person would, and never save their sentence as a name.
+  const askNameAgain = function () {
+    if (COST_RE.test(text)) return 'I can have the team go over cost with you once they see the system. ' + nextQuestion('name');
+    if (SCHEDULE_RE.test(text)) return 'We will do our best to find a time that works for you. ' + nextQuestion('name');
+    if (/\?/.test(text)) return 'I can help with that. ' + nextQuestion('name');
+    return 'Sorry, I did not catch your name. ' + nextQuestion('name');
+  };
   const step = nextStep();
   if (!step) return closeLead();
 
   if (step === 'issue') {
+    if (isGreeting(text)) return 'Hi! How can we help with your heating or cooling today?';
+    const plain = text.replace(/^(hi|hello|hey)[,!\s]+/i, '');
+    const hasProblem = /(not|no|won'?t|wont|broke|broken|leak|smell|noise|loud|stop|stopped|quit|dead|down|freez|cold|hot|warm|blow|drip|alarm|flood|fail|weak|dirty|clog|stuck|ice|frozen|strange|weird|smoke|water|electric|high|low)/i.test(plain);
+    const asksQuestion = /\?/.test(plain) || /^(do|does|can|could|would|will|are|is|how|what|when|where|why|who)\b/i.test(plain);
+    if (asksQuestion && !hasProblem) {
+      if (COST_RE.test(plain)) return 'I can have the team go over cost with you once they see the system. What is going on with your heating or cooling?';
+      if (SCHEDULE_RE.test(plain)) return 'We will do our best to find a time that works for you. What is going on with your heating or cooling?';
+      return 'Happy to help. What is going on with your heating or cooling?';
+    }
     lead.issue = text;
     const next = nextStep();
     if (next === 'name') return "I'm sorry you're dealing with that. What's your name so our team can help?";
     return "I'm sorry you're dealing with that. " + nextQuestion(next);
   }
   if (step === 'name') {
-    const parts = text.split(',');
-    const looksLikePhone = digitsOnly(text).length >= 7 && text.replace(/[\s\d()+\-.]/g, '').length < 3;
-    if (looksLikePhone) {
+    const candidate = extractName(text);
+    if (candidate) {
+      lead.name = candidate;
+      const rest = cleanStr((text.split(/,(.+)/)[1] || '').trim(), 200);
+      if (rest && !lead.address && /\d/.test(rest) && rest.replace(/\d/g, '').length >= 3) lead.address = rest;
+      const first = lead.name.split(' ')[0];
+      const next = nextStep();
+      if (!next) return closeLead();
+      return 'Thank you' + (first ? ', ' + first : '') + '. ' + nextQuestion(next);
+    }
+    if (digitsOnly(text).length >= 7 && text.replace(/[\s\d()+\-.]/g, '').length < 3) {
       lead.phone = normalizePhone(text);
       return "Thanks. What's your name?";
     }
-    lead.name = cleanStr(parts[0], 80);
-    const rest = cleanStr(parts.slice(1).join(','), 200);
-    if (rest && !lead.address && rest.replace(/\d/g, '').length >= 3) lead.address = rest;
-    const first = lead.name ? lead.name.split(' ')[0] : '';
-    return 'Thank you' + (first ? ', ' + first : '') + '. ' + nextQuestion(nextStep());
+    return askNameAgain();
   }
   if (step === 'phone') {
     if (digitsOnly(text).length < 7) {
-      return "No problem. What's the best phone number the team can reach you on? Example: 250-555-0123.";
+      return "Thanks. I just need a phone number so the team can call you back. What's the best number? Example: 250-555-0123.";
     }
     lead.phone = normalizePhone(text);
-    return 'Got it, thank you. ' + nextQuestion(nextStep());
+    const next = nextStep();
+    if (!next && lead.name) return closeLead();
+    return 'Got it, thank you. ' + (next ? nextQuestion(next) : '');
   }
   if (step === 'address') {
     lead.address = text;
-    return 'Thank you. ' + nextQuestion(nextStep());
+    const next = nextStep();
+    if (!next) return closeLead();
+    return 'Thank you. ' + nextQuestion(next);
   }
   // urgency
   lead.urgent = /\b(yes|urgent|emergency|right now|asap|today|tonight|no heat|no ac|no cool|cooling|freezing|hot|baby|infant|elderly)\b/i.test(String(body));
@@ -617,6 +742,8 @@ async function respondToLead(shop, lead, body, opts) {
 
   let reply;
   if (result) {
+    // Save clear details the caller typed, even if the model missed them.
+    harvestLeadFields(lead, body, channel);
     applyAiResult(lead, result);
     reply = cleanStr(result.reply, 800);
     if (!reply) reply = 'Thanks — the team has your details and will follow up.';
@@ -625,6 +752,9 @@ async function respondToLead(shop, lead, body, opts) {
     reply = fallbackReply(shop, lead, body, channel);
     meta.guided = true;
   }
+  // Mark the lead complete as soon as the key details are in, even when the
+  // model forgot to set done. Owner alerts depend on this.
+  if (leadComplete(lead, channel)) lead.done = true;
 
   addMessage(lead, 'out', reply, 'reply');
   if (smsLive) await sendSms(shop, lead.phone, reply, true);
