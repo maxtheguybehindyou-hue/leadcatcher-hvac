@@ -2,7 +2,7 @@
   "name": "leadcatcher-hvac",
   "version": "1.0.0",
   "private": true,
-  "description": "Missed-call text-back, website chat assistant, and lead dashboard for HVAC shops",
+  "description": "Missed-call text-back, AI voice pickup, website chat add-on, and lead dashboard for HVAC shops",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

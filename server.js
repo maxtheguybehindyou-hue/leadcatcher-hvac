@@ -2,9 +2,9 @@
 
 /*
  * LeadCatcher for HVAC shops
- * - Website chat widget (one-line embed per shop)
- * - Missed-call text-back + AI SMS replies (Twilio)
- * - Dashboard, demo website, and install page
+ * - Main: missed-call text-back + AI voice pickup + AI SMS replies (Twilio)
+ * - Add-on: website chat widget (one-line embed per shop)
+ * - Dashboard, phone demo, website chat demo, and install page
  * Zero npm dependencies. Run: node server.js
  */
 
@@ -56,6 +56,10 @@ const TWILIO_VALIDATE = process.env.TWILIO_VALIDATE !== 'false';
 const DEFAULT_TEXTBACK = "Hi, this is {shop}. Sorry we missed your call! Reply here and we'll help you get booked in. Reply STOP to opt out.";
 const DEFAULT_EMERGENCY = "I'm really worried about your safety. Please get everyone out of the building right now and call 911 or your gas utility from outside. I am alerting {shop} now. Stay safe.";
 const DEFAULT_GREETING = 'Hi! I am the virtual assistant for {shop}. How can we help you today?';
+const DEFAULT_VOICE_GREETING = 'Hi, this is {shop}. Sorry we missed your call! I can take your details and have the team call you back. How can I help?';
+const VOICE_SAY_VOICE = 'Polly.Joanna';
+const VOICE_LANGUAGE = 'en-US';
+const VOICE_MAX_TURNS = 14;
 const DEFAULT_COLOR = '#0b5cab';
 const STOP_WORDS = new Set(['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT']);
 const STATUSES = new Set(['new', 'contacted', 'booked', 'lost']);
@@ -78,8 +82,11 @@ function freshDb() {
         services: 'Heat pumps, furnaces, air conditioning, gas fireplaces',
         textBack: DEFAULT_TEXTBACK,
         emergency: DEFAULT_EMERGENCY,
+        voiceGreeting: DEFAULT_VOICE_GREETING,
         greeting: DEFAULT_GREETING,
         color: DEFAULT_COLOR,
+        voicePickup: true,
+        webchatAddon: true,
         demo: true,
         createdAt: now,
       },
@@ -102,6 +109,13 @@ function normalizeDb(data) {
   if (!Array.isArray(d.shops)) d.shops = [];
   if (!Array.isArray(d.leads)) d.leads = [];
   if (!Array.isArray(d.messages)) d.messages = [];
+  // Shops saved before the phone-first update get the new defaults:
+  // AI voice pickup on, website chat as an add-on (on for the demo shop).
+  for (const shop of d.shops) {
+    if (typeof shop.voicePickup !== 'boolean') shop.voicePickup = true;
+    if (typeof shop.webchatAddon !== 'boolean') shop.webchatAddon = !!shop.demo;
+    if (!shop.voiceGreeting) shop.voiceGreeting = DEFAULT_VOICE_GREETING;
+  }
   return d;
 }
 
@@ -238,8 +252,11 @@ function publicShop(shop) {
     alertNumber: shop.alertNumber,
     textBack: shop.textBack,
     emergency: shop.emergency,
+    voiceGreeting: shop.voiceGreeting || DEFAULT_VOICE_GREETING,
     greeting: shop.greeting,
     color: shop.color,
+    voicePickup: shop.voicePickup !== false,
+    webchatAddon: shop.webchatAddon === true,
     demo: !!shop.demo,
     createdAt: shop.createdAt,
   };
@@ -272,8 +289,11 @@ function shopFromBody(body, base) {
     services: cleanStr(b.services, 400),
     textBack: cleanStr(b.textBack, 500) || DEFAULT_TEXTBACK,
     emergency: cleanStr(b.emergency, 500) || DEFAULT_EMERGENCY,
+    voiceGreeting: cleanStr(b.voiceGreeting, 400) || DEFAULT_VOICE_GREETING,
     greeting: cleanStr(b.greeting, 300) || DEFAULT_GREETING,
     color: cleanStr(b.color, 20) || DEFAULT_COLOR,
+    voicePickup: b.voicePickup !== false,
+    webchatAddon: b.webchatAddon === true,
   });
 }
 
@@ -369,7 +389,8 @@ async function alertOwner(shop, lead) {
   if (lead.alerted) return;
   lead.alerted = true;
   if (!shop.alertNumber) return;
-  const text = 'New lead for ' + shop.name + ' (' + (lead.channel === 'webchat' ? 'website chat' : 'missed call') + '): ' +
+  const kind = lead.channel === 'webchat' ? 'website chat' : lead.channel === 'voice' ? 'AI voice pickup' : 'missed call';
+  const text = 'New lead for ' + shop.name + ' (' + kind + '): ' +
     (lead.name || 'No name') + ' | ' + (lead.issue || 'No issue') + ' | ' + (lead.address || 'No address') +
     ' | Phone: ' + (lead.phone || 'not given') + (lead.urgent ? ' | URGENT' : '');
   addMessage(lead, 'alert', text, 'alert');
@@ -393,6 +414,70 @@ async function handleMissedCall(shop, rawFrom, live) {
   return lead;
 }
 
+// ---------------------------------------------------------------- AI voice pickup
+
+// Live calls in progress (keyed by Twilio CallSid). Calls are short, so a small
+// in-memory map is enough. If the server restarts mid-call, the next turn
+// picks the lead back up by the caller's phone number.
+const voiceSessions = new Map();
+
+function voiceGreetingFor(shop) {
+  return renderTemplate(shop.voiceGreeting || DEFAULT_VOICE_GREETING, shop);
+}
+
+function baseUrlFor(req) {
+  const proto = req.headers['x-forwarded-proto'] || 'https';
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  return BASE_URL || (proto + '://' + host);
+}
+
+// Say a line, then listen for the caller's voice. Twilio turns the speech
+// into text and sends it to actionUrl.
+function voiceGatherXml(actionUrl, text) {
+  return '<Response><Gather input="speech" action="' + escapeXml(actionUrl) + '" method="POST" speechTimeout="auto" language="' + VOICE_LANGUAGE + '" timeout="6">' +
+    '<Say voice="' + VOICE_SAY_VOICE + '">' + escapeXml(text) + '</Say></Gather>' +
+    '<Say voice="' + VOICE_SAY_VOICE + '">Sorry, I did not hear you. Goodbye.</Say><Hangup/></Response>';
+}
+
+function voiceSayXml(text) {
+  return '<Response><Say voice="' + VOICE_SAY_VOICE + '">' + escapeXml(text) + '</Say><Hangup/></Response>';
+}
+
+function pruneVoiceSessions() {
+  if (voiceSessions.size < 200) return;
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  for (const [sid, s] of voiceSessions) {
+    if (s.startedAt < cutoff) voiceSessions.delete(sid);
+  }
+}
+
+// The shop missed a call and AI voice pickup is on: text the caller back and
+// start a spoken conversation with the same assistant.
+async function beginVoicePickup(shop, callSid, rawFrom) {
+  const phone = normalizePhone(rawFrom);
+  if (digitsOnly(phone).length < 7) return null;
+  const lead = await handleMissedCall(shop, rawFrom, true);
+  if (!lead) return null;
+  lead.channel = 'voice';
+  lead.voiceCallSid = callSid;
+  lead.updatedAt = nowIso();
+  if (!lead.voiceGreeted) {
+    lead.voiceGreeted = true;
+    addMessage(lead, 'out', voiceGreetingFor(shop), 'voice-greeting');
+  }
+  pruneVoiceSessions();
+  voiceSessions.set(callSid, {
+    shopId: shop.id,
+    leadId: lead.id,
+    startedAt: Date.now(),
+    turns: 0,
+    misses: 0,
+    lastReply: 'Sorry, I did not catch that. How can I help with your heating or cooling?',
+  });
+  saveDb();
+  return lead;
+}
+
 // ---------------------------------------------------------------- AI
 
 // Words that almost never belong to a caller's name. This stops a full
@@ -409,6 +494,7 @@ const NAME_STOP = new Set([
 ]);
 const COST_RE = /\b(how much|cost|price|pricing|charge|quote|estimate|fee|pay)\b/i;
 const SCHEDULE_RE = /\b(tomorrow|today|tonight|soon|asap|when|what time|schedule|appointment|available|availability|come|visit)\b/i;
+const PROBLEM_RE = /\b(not|no|won'?t|wont|broke|broken|leak\w*|smell\w*|noise|loud|stop\w*|quit|dead|down|freez\w*|cold|hot|warm|blow\w*|drip\w*|alarm|flood\w*|fail\w*|weak|dirty|clog\w*|stuck|ice|frozen|strange|weird|smoke|water|electric\w*|high|low|heat|cool\w*|furnace|ac|air|condition\w*|thermostat|repair\w*|service|maintenance|tune|install\w*|replace\w*|help)\b/i;
 
 function looksLikeName(value) {
   const s = cleanStr(value, 60).replace(/[.!?,;:]+$/g, '').trim();
@@ -441,8 +527,23 @@ function isGreeting(text) {
 }
 
 function leadComplete(lead, channel) {
-  const need = channel === 'sms' ? ['name', 'address'] : ['name', 'phone', 'address'];
-  return need.every((k) => !!lead[k]);
+  if (channel === 'webchat') return ['name', 'phone', 'address'].every((k) => !!lead[k]);
+  if (channel === 'voice') return ['issue', 'name', 'address'].every((k) => !!lead[k]);
+  return ['name', 'address'].every((k) => !!lead[k]);
+}
+
+// True when a message describes the problem (not a greeting, name, phone
+// number, or address). Used to fill the issue when the AI missed it.
+function isProblemText(text, lead) {
+  const t = cleanStr(text, 300);
+  if (!t || isGreeting(t)) return false;
+  if (/^[\d\s()+.-]+$/.test(t)) return false;
+  if (digitsOnly(t).length >= 7 && t.replace(/[\s\d()+\-.]/g, '').length < 3) return false;
+  if (lead && lead.name && t.toLowerCase() === lead.name.toLowerCase()) return false;
+  if (lead && lead.address && t.toLowerCase().indexOf(lead.address.toLowerCase()) === 0) return false;
+  if (/^\d{1,6}\s+[A-Za-z0-9.'-]+\s+(?:street|st|road|rd|avenue|ave|drive|dr|lane|ln|way|court|ct|boulevard|blvd|crescent|cres|place|pl|terrace|ter|highway|hwy|circle|cir)\b/i.test(t)) return false;
+  if (looksLikeName(t) && !PROBLEM_RE.test(t)) return false;
+  return /\s/.test(t) || PROBLEM_RE.test(t);
 }
 
 // Save details the caller typed, even when the AI did not return JSON.
@@ -465,8 +566,8 @@ function harvestLeadFields(lead, body, channel) {
   if (/\b(yes|urgent|emergency|right now|asap|today|tonight|no heat|no ac|no cool|cooling|freezing|hot|baby|infant|elderly)\b/i.test(raw)) {
     lead.urgent = true;
   }
-  if (leadComplete(lead, channel) && !lead.issue) {
-    const first = db.messages.find((m) => m.leadId === lead.id && m.direction === 'in' && !isGreeting(m.body));
+  if (!lead.issue) {
+    const first = db.messages.find((m) => m.leadId === lead.id && m.direction === 'in' && isProblemText(m.body, lead));
     if (first) lead.issue = cleanStr(first.body, 300);
   }
 }
@@ -527,6 +628,9 @@ function extractPlainReply(text) {
 }
 
 const AI_TIMEOUT_MS = 15000;
+// Phone calls must answer Twilio quickly (Twilio hangs up at 15 seconds), so
+// voice turns use a shorter AI wait and then fall back to guided questions.
+const VOICE_AI_TIMEOUT_MS = 8000;
 // Counts chats where the AI was on but did not give a usable reply in time.
 const aiStatus = { fallbacks: 0, lastFallbackAt: null };
 
@@ -539,28 +643,36 @@ function buildAiBody(msgs) {
 }
 
 async function askAi(shop, lead, channel, body, history) {
+  const isVoice = channel === 'voice';
   const system = [
-    'You are the ' + (channel === 'webchat' ? 'website chat' : 'SMS text') + ' assistant for ' + shop.name + ', an HVAC company in ' + (shop.city || 'the local area') + '.',
+    'You are the ' + (channel === 'webchat' ? 'website chat' : isVoice ? 'phone voice' : 'SMS text') + ' assistant for ' + shop.name + ', an HVAC company in ' + (shop.city || 'the local area') + '.',
     'Business hours: ' + (shop.hours || 'not set') + '.',
     'Services: ' + (shop.services || 'heating and cooling') + '.',
     'Known caller details: name="' + (lead.name || '') + '", phone="' + (lead.phone || '') + '", address="' + (lead.address || '') + '", issue="' + (lead.issue || '') + '", urgent=' + (!!lead.urgent) + ', done=' + (!!lead.done) + '.',
-    'Your job: collect the caller\'s name, phone number (website chat only, if not known), service address, what they need, and whether it is urgent.',
+    isVoice
+      ? 'Your job: find out what they need, their name, and the service address. Their phone number is known from caller ID, so never ask for it. Their text messages and replies are part of the same phone service.'
+      : 'Your job: collect the caller\'s name, phone number (website chat only, if not known), service address, what they need, and whether it is urgent.',
     'Sound warm, calm, and caring, like a kind person who answers the phone at a local family business.',
+    isVoice ? 'Your reply will be spoken out loud on the phone. Use short spoken words. Never use lists, symbols, links, or emojis.' : '',
     'Answer the caller\'s question in one short, plain line before you ask your question. Only show empathy when the caller has described a real problem. Never apologize for a problem they have not mentioned.',
     'When the caller shares a problem (no heat, no AC, broken furnace, leak, no hot water), start with one short, sincere line that shows you care, like "That sounds really frustrating. I am sorry you are dealing with that." or "Oh no, that is the worst time for a furnace to quit." Then ask your question. Change the words each time; never repeat the same line twice in a chat.',
     'Use the caller\'s first name once you know it, and reassure them that the team will take good care of them.',
     'Keep it natural and human. Short sentences. No slang, no scripts, no corporate talk. Do not overdo it: one warm line, then one clear question.',
-    'Ask for one missing item per reply. Keep replies under 40 words. Use plain text in the reply field. No emojis. No prices. Do not promise exact appointment times; say the team will confirm a time.',
+    isVoice
+      ? 'Ask for one missing item per reply. Keep replies under 25 words. Write numbers and addresses the way a person says them. Use plain text in the reply field. No emojis. No prices. Do not promise exact appointment times; say the team will confirm a time.'
+      : 'Ask for one missing item per reply. Keep replies under 40 words. Use plain text in the reply field. No emojis. No prices. Do not promise exact appointment times; say the team will confirm a time.',
     'If the caller asks something you cannot know (exact price, exact arrival time, or anything not about heating or cooling), say so kindly in one short line.',
     'If the caller mentions a gas smell, a rotten egg or sulfur smell, a carbon monoxide alarm, smoke, or fire: set urgent true and tell them to leave the building and call 911 or their gas utility right now. Sound worried for their safety, but stay calm and clear.',
     'If the caller has no heat and a baby, an infant, an older person, or someone sick at home, set urgent true. Sound caring and say the team will treat it as a priority. Do not tell them to call 911 unless there is a gas, smoke, or fire danger.',
-    'When you have name, issue, address, and phone, set done true and tell them warmly that the team will contact them to confirm.',
+    isVoice
+      ? 'When you have what they need, their name, and the service address, set done true and tell them warmly that the team will call them back to confirm.'
+      : 'When you have name, issue, address, and phone, set done true and tell them warmly that the team will contact them to confirm.',
     'If done is already true, answer briefly and kindly and remind them the team will follow up.',
     'Only set name when the caller clearly says their name. Never put a sentence, a question, or a guess in the name field; leave it empty if you are not sure.',
     'Return ONLY valid JSON in this exact shape: {"reply":"...","name":"","phone":"","address":"","issue":"","urgent":false,"done":false}',
     'Your entire answer must be that one JSON object. Never write plain text outside it.',
     'Use empty strings for fields you do not know. Never invent details the caller did not give.',
-  ].join('\n');
+  ].filter(Boolean).join('\n');
   const msgs = [{ role: 'system', content: system }];
   // Earlier bot turns go back as JSON, so the model keeps using the JSON
   // shape instead of copying plain prose and breaking the parser.
@@ -577,9 +689,9 @@ async function askAi(shop, lead, channel, body, history) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(buildAiBody(msgs)),
-      // Stop waiting after 15 seconds so a slow free model cannot hold up a visitor.
-      // On timeout the caller falls back to the guided questions.
-      signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+      // Stop waiting so a slow free model cannot hold up a visitor. On timeout
+      // the caller falls back to the guided questions.
+      signal: AbortSignal.timeout(isVoice ? VOICE_AI_TIMEOUT_MS : AI_TIMEOUT_MS),
     });
     if (!res.ok) {
       console.error('AI error', res.status, await res.text());
@@ -600,7 +712,7 @@ async function askAi(shop, lead, channel, body, history) {
     return parsed;
   } catch (e) {
     if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
-      console.error('AI request timed out after ' + AI_TIMEOUT_MS + 'ms');
+      console.error('AI request timed out after ' + (isVoice ? VOICE_AI_TIMEOUT_MS : AI_TIMEOUT_MS) + 'ms');
     } else {
       console.error('AI request failed', e.message);
     }
@@ -612,6 +724,7 @@ async function askAi(shop, lead, channel, body, history) {
 
 const FLOWS = {
   sms: ['issue', 'name', 'address', 'urgency'],
+  voice: ['issue', 'name', 'address'],
   webchat: ['issue', 'name', 'phone', 'address', 'urgency'],
 };
 
@@ -659,7 +772,7 @@ function fallbackReply(shop, lead, body, channel) {
   if (step === 'issue') {
     if (isGreeting(text)) return 'Hi! How can we help with your heating or cooling today?';
     const plain = text.replace(/^(hi|hello|hey)[,!\s]+/i, '');
-    const hasProblem = /(not|no|won'?t|wont|broke|broken|leak|smell|noise|loud|stop|stopped|quit|dead|down|freez|cold|hot|warm|blow|drip|alarm|flood|fail|weak|dirty|clog|stuck|ice|frozen|strange|weird|smoke|water|electric|high|low)/i.test(plain);
+    const hasProblem = PROBLEM_RE.test(plain);
     const asksQuestion = /\?/.test(plain) || /^(do|does|can|could|would|will|are|is|how|what|when|where|why|who)\b/i.test(plain);
     if (asksQuestion && !hasProblem) {
       if (COST_RE.test(plain)) return 'I can have the team go over cost with you once they see the system. What is going on with your heating or cooling?';
@@ -895,19 +1008,37 @@ function verifyTwilio(req, raw, params) {
 
 // Simple in-memory rate limit for the public widget API
 const rate = new Map();
-function rateLimited(ip) {
+function rateLimited(key, max) {
+  const limit = max || 150;
   const now = Date.now();
-  const rec = rate.get(ip);
+  const rec = rate.get(key);
   if (!rec || now > rec.reset) {
-    rate.set(ip, { count: 1, reset: now + 10 * 60 * 1000 });
+    rate.set(key, { count: 1, reset: now + 10 * 60 * 1000 });
     return false;
   }
   rec.count += 1;
-  return rec.count > 150;
+  return rec.count > limit;
 }
 
 function getShop(id) {
   return db.shops.find((s) => s.id === id) || null;
+}
+
+// One fake caller number per test chat, in the fictional 555 range. Test
+// leads are found by session id first, so each chat keeps its own lead.
+function getTestLead(shop, sid, source, channel) {
+  let lead = db.leads.find((l) => l.shopId === shop.id && l.visitorId === sid);
+  if (!lead) {
+    let hash = 0;
+    for (const ch of sid) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+    const phone = '+1250555' + String(hash % 10000).padStart(4, '0');
+    lead = getOrCreateLead(shop, phone, source, channel);
+    if (!lead.visitorId) lead.visitorId = sid;
+  }
+  lead.channel = channel;
+  lead.source = source;
+  lead.updatedAt = nowIso();
+  return lead;
 }
 
 // ---------------------------------------------------------------- control status
@@ -915,7 +1046,7 @@ function getShop(id) {
 let statusCache = { at: 0, data: null };
 
 async function checkAiStatus() {
-  const base = { id: 'ai', name: 'AI replies', what: 'OpenRouter free model' };
+  const base = { id: 'ai', name: 'AI replies', what: 'OpenRouter free model (phone, text, and chat)' };
   if (!AI_KEY) return Object.assign({}, base, { ok: false, detail: 'Not connected. Add AI_API_KEY on Render.' });
   try {
     const res = await fetch('https://openrouter.ai/api/v1/key', {
@@ -924,7 +1055,7 @@ async function checkAiStatus() {
     });
     if (res.status === 401) return Object.assign({}, base, { ok: false, detail: 'Key rejected by OpenRouter. Make a new key.' });
     if (!res.ok) return Object.assign({}, base, { ok: false, detail: 'OpenRouter answered HTTP ' + res.status + '. Try Refresh.' });
-    return Object.assign({}, base, { ok: true, detail: 'Connected · ' + AI_MODEL + ' · waits up to 15 seconds, then guided questions' });
+    return Object.assign({}, base, { ok: true, detail: 'Connected · ' + AI_MODEL + ' · waits up to 15 seconds on chat and text, 8 seconds on calls, then guided questions' });
   } catch (e) {
     return Object.assign({}, base, { ok: false, detail: 'Could not reach OpenRouter (' + e.message + ')' });
   }
@@ -950,15 +1081,15 @@ async function checkDbStatus() {
 }
 
 async function checkPhoneStatus() {
-  const base = { id: 'phone', name: 'Phone and texts', what: 'Twilio missed-call text-back and owner alerts' };
-  if (!TWILIO_SID || !TWILIO_TOKEN) return Object.assign({}, base, { ok: false, detail: 'Not connected yet. Text-back and owner alerts are off.' });
+  const base = { id: 'phone', name: 'Phone: text-back and AI voice pickup', what: 'Twilio number, texts, and AI phone answers' };
+  if (!TWILIO_SID || !TWILIO_TOKEN) return Object.assign({}, base, { ok: false, detail: 'Not connected yet. Missed-call text-back, AI voice pickup, and owner alerts are off until Twilio keys are added.' });
   try {
     const res = await fetch('https://api.twilio.com/2010-04-01/Accounts/' + encodeURIComponent(TWILIO_SID) + '.json', {
       headers: { Authorization: 'Basic ' + Buffer.from(TWILIO_SID + ':' + TWILIO_TOKEN).toString('base64') },
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return Object.assign({}, base, { ok: false, detail: 'Twilio rejected the keys (HTTP ' + res.status + ')' });
-    return Object.assign({}, base, { ok: true, detail: 'Connected · missed-call text-back and owner alerts are on' });
+    return Object.assign({}, base, { ok: true, detail: 'Connected · missed-call text-back, AI voice pickup, and owner alerts are on' });
   } catch (e) {
     return Object.assign({}, base, { ok: false, detail: 'Could not reach Twilio (' + e.message + ')' });
   }
@@ -984,7 +1115,7 @@ async function buildStatus(force) {
     Promise.resolve({
       id: 'app',
       name: 'LeadCatcher app',
-      what: 'Website, chat widget, and dashboard on Render',
+      what: 'Phone service, website chat add-on, and dashboard on Render',
       ok: true,
       detail: 'Online · ' + (AI_KEY ? 'AI replies on' : 'guided questions only') + ' · ' + (remoteEnabled() ? 'leads saved to the cloud store' : 'leads saved to the local file only'),
     }),
@@ -1013,6 +1144,9 @@ const STATIC = {
   '/widget.js': ['widget.js', 'application/javascript; charset=utf-8'],
   '/preview': ['preview.html', 'text/html; charset=utf-8'],
   '/preview.html': ['preview.html', 'text/html; charset=utf-8'],
+  '/phone': ['phone.html', 'text/html; charset=utf-8'],
+  '/phone/': ['phone.html', 'text/html; charset=utf-8'],
+  '/phone.html': ['phone.html', 'text/html; charset=utf-8'],
   '/control': ['control.html', 'text/html; charset=utf-8'],
   '/control/': ['control.html', 'text/html; charset=utf-8'],
   '/control.js': ['control.js', 'application/javascript; charset=utf-8'],
@@ -1067,12 +1201,14 @@ async function handler(req, res) {
     if (method === 'GET' && pathname === '/api/widget/config') {
       const shop = getShop(shopId || '');
       if (!shop) return sendJson(res, 404, { error: 'Shop not found' }, cors);
+      if (!shop.webchatAddon) return sendJson(res, 404, { error: 'Website chat add-on is off for this shop.' }, cors);
       return sendJson(res, 200, widgetConfig(shop), cors);
     }
     const parts = pathname.split('/').filter(Boolean); // api, widget, :shopId, :action
     if (parts.length === 4) {
       const shop = getShop(decodeURIComponent(parts[2]));
       if (!shop) return sendJson(res, 404, { error: 'Shop not found' }, cors);
+      if (!shop.webchatAddon) return sendJson(res, 403, { error: 'Website chat is an add-on for this shop. Turn it on in Shops.' }, cors);
       const action = parts[3];
       if (method === 'GET' && action === 'history') {
         const sid = cleanStr(url.searchParams.get('sessionId'), 80);
@@ -1096,6 +1232,36 @@ async function handler(req, res) {
     return sendJson(res, 404, { error: 'Not found' }, cors);
   }
 
+  // ---------------- public phone demo (demo shop only, no passcode)
+  if (method === 'GET' && pathname === '/api/demo/phone/config') {
+    const shop = getShop('demo-shop');
+    if (!shop) return sendJson(res, 404, { error: 'Demo shop not found' }, cors);
+    return sendJson(res, 200, {
+      name: shop.name,
+      phone: shop.phone,
+      hours: shop.hours,
+      textBack: renderTemplate(shop.textBack || DEFAULT_TEXTBACK, shop),
+      voiceGreeting: voiceGreetingFor(shop),
+    }, cors);
+  }
+  if (method === 'POST' && pathname === '/api/demo/phone/message') {
+    if (rateLimited('demo-phone:' + ip, 60)) return sendJson(res, 429, { error: 'Too many messages. Please try again later.' }, cors);
+    const shop = getShop('demo-shop');
+    if (!shop) return sendJson(res, 404, { error: 'Demo shop not found' }, cors);
+    const body = parseJson(await readBody(req, 16 * 1024));
+    if (!body) return sendJson(res, 400, { error: 'Bad JSON' }, cors);
+    const mode = body.mode === 'voice' ? 'voice' : 'sms';
+    const sid = cleanStr(body.sessionId, 80);
+    const text = cleanStr(body.text, 1000);
+    if (!sid || !text) return sendJson(res, 400, { error: 'Write a message first.' }, cors);
+    const lead = getTestLead(shop, 'demo-phone-' + mode + '-' + sid, mode === 'voice' ? 'voice' : 'missed-call', mode);
+    lead.missedCall = true;
+    if (mode === 'voice') lead.voiceGreeted = true;
+    const meta = {};
+    const reply = await respondToLead(shop, lead, text, { channel: mode, smsLive: false, meta: meta });
+    return sendJson(res, 200, { reply: reply, done: !!lead.done, guided: !!meta.guided, emergency: !!meta.emergency }, cors);
+  }
+
   // ---------------- Twilio webhooks
   if (pathname.startsWith('/t/')) {
     if (method !== 'POST') return sendText(res, 405, 'Method not allowed');
@@ -1108,17 +1274,82 @@ async function handler(req, res) {
     if (!shop) return sendTwiml(res, '<Response><Say>This number is not set up yet.</Say></Response>');
     const action = parts[2] || '';
 
+    // A missed call arrives here (the shop forwards missed or busy calls to
+    // the Twilio number). The caller gets a text back. With AI voice pickup
+    // on, the assistant also answers the call and takes the lead.
     if (action === 'voice') {
-      if (!shop.phone) {
-        return sendTwiml(res, '<Response><Say>Sorry, this shop has not finished setting up its phone forwarding.</Say></Response>');
+      const from = params.From || params.Caller || '';
+      if (!shop.voicePickup) {
+        try {
+          await handleMissedCall(shop, from, true);
+        } catch (e) {
+          console.error('Missed call handler failed', e.message);
+        }
+        return sendTwiml(res, voiceSayXml('Sorry we missed your call. We just sent you a text message. Please reply to that text and we will help you. Goodbye.'));
       }
-      const proto = req.headers['x-forwarded-proto'] || 'https';
-      const host = req.headers['x-forwarded-host'] || req.headers.host;
-      const actionUrl = (BASE_URL || proto + '://' + host) + '/t/' + encodeURIComponent(shop.id) + '/voice-result';
-      const dial = '<Dial timeout="20" action="' + escapeXml(actionUrl) + '" method="POST">' + escapeXml(shop.phone) + '</Dial>';
-      return sendTwiml(res, '<Response>' + dial + '</Response>');
+      let ended = null;
+      try {
+        ended = await beginVoicePickup(shop, params.CallSid || 'call_' + Date.now(), from);
+      } catch (e) {
+        console.error('Voice pickup start failed', e.message);
+      }
+      if (!ended) {
+        return sendTwiml(res, voiceSayXml('Sorry we missed your call. Please call us back in a moment. Goodbye.'));
+      }
+      const stepUrl = baseUrlFor(req) + '/t/' + encodeURIComponent(shop.id) + '/voice-step';
+      return sendTwiml(res, voiceGatherXml(stepUrl, voiceGreetingFor(shop)));
+    }
+    // Each caller answer comes back here as text (Twilio speech recognition).
+    if (action === 'voice-step') {
+      const callSid = params.CallSid || '';
+      const from = params.From || params.Caller || '';
+      const speech = cleanStr(params.SpeechResult, 1000);
+      let sess = voiceSessions.get(callSid);
+      let lead = sess ? db.leads.find((l) => l.id === sess.leadId) : null;
+      if (!sess || !lead) {
+        // Server restarted mid-call: find the lead again by caller number.
+        lead = findLead(shop.id, normalizePhone(from));
+        if (lead) {
+          lead.channel = 'voice';
+          sess = { shopId: shop.id, leadId: lead.id, startedAt: Date.now(), turns: 0, misses: 0, lastReply: '' };
+          voiceSessions.set(callSid, sess);
+        }
+      }
+      const stepUrl = baseUrlFor(req) + '/t/' + encodeURIComponent(shop.id) + '/voice-step';
+      if (!lead || !sess) {
+        return sendTwiml(res, voiceSayXml('Sorry, something went wrong. Please call us back. Goodbye.'));
+      }
+      if (!speech) {
+        // Silence. Ask once more, then wrap up.
+        sess.misses += 1;
+        if (sess.misses >= 2) {
+          voiceSessions.delete(callSid);
+          saveDb();
+          return sendTwiml(res, voiceSayXml('Sorry, I could not hear you well. The team has your number and will call you back. Goodbye.'));
+        }
+        const retry = sess.lastReply || 'Sorry, I did not catch that. How can I help with your heating or cooling?';
+        return sendTwiml(res, voiceGatherXml(stepUrl, retry));
+      }
+      sess.misses = 0;
+      sess.turns += 1;
+      const meta = {};
+      let reply;
+      try {
+        reply = await respondToLead(shop, lead, speech, { channel: 'voice', smsLive: false, meta: meta });
+      } catch (e) {
+        console.error('Voice turn failed', e.message);
+        return sendTwiml(res, voiceSayXml('Sorry, something went wrong. The team has your number and will call you back. Goodbye.'));
+      }
+      sess.lastReply = reply;
+      if (meta.emergency || lead.done || sess.turns >= VOICE_MAX_TURNS) {
+        voiceSessions.delete(callSid);
+        return sendTwiml(res, voiceSayXml(reply));
+      }
+      return sendTwiml(res, voiceGatherXml(stepUrl, reply));
     }
     if (action === 'voice-result') {
+      // Old call-forwarding setups may still send results here. Treat an
+      // unanswered call as a missed call and text the caller back.
       const status = String(params.DialCallStatus || '').toLowerCase();
       const from = params.From || params.Caller || '';
       if (['no-answer', 'busy', 'failed', 'canceled'].includes(status) && from) {
@@ -1144,7 +1375,7 @@ async function handler(req, res) {
   // ---------------- dashboard API (protected)
   if (pathname.startsWith('/api/')) {
     if (pathname === '/api/health' && method === 'GET') {
-      return sendJson(res, 200, { ok: true, ai: !!AI_KEY, twilio: !!(TWILIO_SID && TWILIO_TOKEN), remoteStore: remoteEnabled() });
+      return sendJson(res, 200, { ok: true, ai: !!AI_KEY, twilio: !!(TWILIO_SID && TWILIO_TOKEN), remoteStore: remoteEnabled(), voicePickup: true });
     }
     if (!authorized(req)) return sendJson(res, 401, { error: 'locked' });
 
@@ -1159,6 +1390,8 @@ async function handler(req, res) {
         .map(leadSummary);
       const stats = {
         missedCalls: db.leads.filter((l) => l.missedCall).length,
+        voiceCalls: db.leads.filter((l) => l.channel === 'voice' || l.source === 'voice').length,
+        phoneLeads: db.leads.filter((l) => l.missedCall || l.channel === 'voice' || l.channel === 'sms').length,
         webChats: db.leads.filter((l) => l.source === 'webchat').length,
         leads: db.leads.length,
         urgent: db.leads.filter((l) => l.urgent).length,
@@ -1171,6 +1404,7 @@ async function handler(req, res) {
         config: {
           ai: !!AI_KEY,
           aiTimeoutSec: AI_TIMEOUT_MS / 1000,
+          voiceAiTimeoutSec: VOICE_AI_TIMEOUT_MS / 1000,
           aiFallbacks: aiStatus.fallbacks,
           lastAiFallbackAt: aiStatus.lastFallbackAt,
           twilio: !!(TWILIO_SID && TWILIO_TOKEN),
@@ -1181,9 +1415,10 @@ async function handler(req, res) {
       });
     }
 
-    // Simulated text message for the Control app. It runs the same SMS
-    // conversation as Twilio, but saves no real phone number and sends no text.
-    if (pathname === '/api/sms-test' && method === 'POST') {
+    // Simulated text message or voice call for the Control app. It runs the
+    // same conversations as Twilio, uses a fake 555 caller number, and sends
+    // no real text.
+    if ((pathname === '/api/sms-test' || pathname === '/api/voice-test') && method === 'POST') {
       const body = parseJson(await readBody(req, 16 * 1024));
       if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
       const shop = getShop(cleanStr(body.shopId, 80) || 'demo-shop');
@@ -1191,16 +1426,15 @@ async function handler(req, res) {
       const sid = cleanStr(body.sessionId, 80);
       const text = cleanStr(body.text, 1000);
       if (!sid || !text) return sendJson(res, 400, { error: 'Write a message first.' });
-      // One fake caller number per test chat, in the fictional 555 range.
-      let hash = 0;
-      for (const ch of sid) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-      const phone = '+1250555' + String(hash % 10000).padStart(4, '0');
-      const lead = getOrCreateLead(shop, phone, 'sms', 'sms');
-      if (!lead.visitorId) lead.visitorId = sid;
-      lead.updatedAt = nowIso();
+      const channel = pathname === '/api/voice-test' ? 'voice' : 'sms';
+      const lead = getTestLead(shop, sid, channel, channel);
+      if (channel === 'voice') {
+        lead.missedCall = true;
+        lead.voiceGreeted = true;
+      }
       const meta = {};
-      const reply = await respondToLead(shop, lead, text, { channel: 'sms', smsLive: false, meta: meta });
-      return sendJson(res, 200, { reply: reply, done: !!lead.done, guided: !!meta.guided, emergency: !!meta.emergency, phone: phone });
+      const reply = await respondToLead(shop, lead, text, { channel: channel, smsLive: false, meta: meta });
+      return sendJson(res, 200, { reply: reply, done: !!lead.done, guided: !!meta.guided, emergency: !!meta.emergency, phone: lead.phone });
     }
 
     if (pathname === '/api/shops' && method === 'POST') {
@@ -1288,6 +1522,6 @@ loadDb().then(function () {
   server.listen(PORT, '0.0.0.0', () => {
     console.log('LeadCatcher running on port ' + PORT);
     console.log('Storage: ' + (remoteEnabled() ? 'remote store + local backup' : 'local file only'));
-    console.log('AI replies: ' + (AI_KEY ? 'ON' : 'OFF (scripted fallback)') + ' | Twilio: ' + (TWILIO_SID && TWILIO_TOKEN ? 'ON' : 'OFF'));
+    console.log('AI replies: ' + (AI_KEY ? 'ON' : 'OFF (guided fallback)') + ' | Twilio phone (text-back + AI voice): ' + (TWILIO_SID && TWILIO_TOKEN ? 'ON' : 'OFF'));
   });
 });

@@ -49,23 +49,24 @@
         <h2>Price and offer</h2>
         <div class="facts">
           <div class="fact"><span class="muted small">Setup</span><strong>$199</strong><span class="muted small">First 3 shops (normal $400)</span></div>
-          <div class="fact"><span class="muted small">Monthly</span><strong>$249</strong><span class="muted small">Cancel any time</span></div>
-          <div class="fact"><span class="muted small">Refund</span><strong>14 days</strong><span class="muted small">Setup fee back</span></div>
+          <div class="fact"><span class="muted small">Monthly</span><strong>$249</strong><span class="muted small">Core phone service</span></div>
+          <div class="fact"><span class="muted small">Add-on</span><strong>+$49</strong><span class="muted small">Website chat, monthly</span></div>
         </div>
-        <p class="muted small"><strong>ON today:</strong> website chat with AI answers, guided questions if AI is slow, saved leads, urgent flags, 911 emergency reply, dashboard, one-line install. <strong>Not yet:</strong> missed-call text-back, owner text alerts, client logins. Do not promise these.</p>
+        <p class="muted small"><strong>Main service:</strong> missed-call text back and AI voice pickup. The app is ready. Real calls and texts start when Twilio is connected (about $1–2 a month). <strong>Add-on:</strong> website chat bot. <strong>Not yet:</strong> client logins. Do not promise client logins.</p>
       </div>
       <div id="scriptList" class="script-list"></div>
     </section>
 
     <section id="tab-testing" class="tab-panel" hidden>
       <div class="panel test-panel">
-        <h2>Test the chat</h2>
+        <h2>Test a lead</h2>
         <p class="muted small">Messages go to the live demo shop. Pick the channel you want to test.</p>
-        <div class="seg" id="channelRow" role="group" aria-label="Chat channel">
-          <button type="button" class="seg-btn active" data-channel="webchat">Website chat</button>
-          <button type="button" class="seg-btn" data-channel="sms">Text message (SMS)</button>
+        <div class="seg" id="channelRow" role="group" aria-label="Channel">
+          <button type="button" class="seg-btn active" data-channel="sms">Text message (SMS)</button>
+          <button type="button" class="seg-btn" data-channel="voice">AI voice pickup</button>
+          <button type="button" class="seg-btn" data-channel="webchat">Website chat add-on</button>
         </div>
-        <p class="muted small" id="channelNote">Website chat asks for the problem, name, phone, and address.</p>
+        <p class="muted small" id="channelNote">Text message mode uses the same assistant as phone texts. The caller number is known, so it does not ask for a phone. Real customer texts start when Twilio is connected (Status tab).</p>
         <div class="quick" id="quickRow"></div>
         <div id="testLog" class="test-log" aria-live="polite"></div>
         <form id="testForm" class="test-form">
@@ -77,10 +78,11 @@
       <div class="panel">
         <h2>What to try</h2>
         <ol class="steps">
-          <li><strong>Normal lead:</strong> "My furnace stopped working" → "Mike" → "250-555-0199" → "123 Main St" → "Yes, it's urgent". Open <strong>Leads</strong>: the lead is saved with an URGENT flag.</li>
-          <li><strong>Emergency:</strong> "I smell gas". The chat tells the person to leave and call 911, and flags the lead URGENT.</li>
-          <li><strong>Text message:</strong> switch to <strong>Text message (SMS)</strong>. The caller number is known, so the assistant does not ask for a phone. Try: "My furnace stopped working" → "Mike" → "123 Main St" → "Yes, it's urgent".</li>
-          <li><strong>Slow AI:</strong> watch the reply time. At 15 seconds the guided questions take over.</li>
+          <li><strong>Missed-call text back:</strong> on <strong>Text message (SMS)</strong>, type "My furnace stopped working" → "Mike" → "123 Main St" → "Yes, it's urgent". Open <strong>Leads</strong>: the lead is saved with an URGENT flag.</li>
+          <li><strong>AI voice pickup:</strong> switch to <strong>AI voice pickup</strong>. Type what the caller says out loud: "My furnace stopped working" → "Mike" → "123 Main St". On a real call the assistant speaks each reply. The lead is saved when the call ends.</li>
+          <li><strong>Emergency:</strong> "I smell gas". The assistant tells the person to leave and call 911, and flags the lead URGENT.</li>
+          <li><strong>Website chat add-on:</strong> switch to <strong>Website chat add-on</strong>. The chat asks for the problem, name, phone, and address.</li>
+          <li><strong>Slow AI:</strong> watch the reply time. At 15 seconds on chat and text (8 seconds on calls), the guided questions take over.</li>
         </ol>
         <div class="row">
           <button class="btn ghost small" id="newTestBtn" type="button">New test chat</button>

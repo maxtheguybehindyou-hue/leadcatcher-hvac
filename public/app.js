@@ -8,8 +8,10 @@
   var drawerLeadId = null;
   var filterShop = 'all';
   var demoShopId = 'demo-shop';
+  var demoMode = 'phone';
 
   var TPL_TEXTBACK = "Hi, this is {shop}. Sorry we missed your call! Reply here and we'll help you get booked in. Reply STOP to opt out.";
+  var TPL_VOICE_GREETING = 'Hi, this is {shop}. Sorry we missed your call! I can take your details and have the team call you back. How can I help?';
   var TPL_EMERGENCY = 'That sounds like an emergency. Please leave the building and call 911 or your gas utility right now. I am alerting {shop} now.';
   var TPL_GREETING = 'Hi! I am the virtual assistant for {shop}. How can we help you today?';
 
@@ -75,7 +77,7 @@
     var st = state.stats || {};
     var items = [
       ['Missed calls caught', st.missedCalls || 0],
-      ['Website chats', st.webChats || 0],
+      ['AI voice pickups', st.voiceCalls || 0],
       ['Urgent leads', st.urgent || 0],
       ['Booked jobs', st.booked || 0],
     ];
@@ -104,9 +106,17 @@
   }
 
   function sourceBadge(lead) {
+    if (lead.channel === 'voice' || lead.source === 'voice') return '<span class="badge src-voice">AI voice pickup</span>';
+    if (lead.source === 'webchat') return '<span class="badge src-webchat">Website chat add-on</span>';
     if (lead.missedCall) return '<span class="badge src-missed">Missed call</span>';
-    if (lead.source === 'webchat') return '<span class="badge src-webchat">Website chat</span>';
-    return '<span class="badge">SMS</span>';
+    return '<span class="badge">Text message</span>';
+  }
+
+  function sourceText(lead) {
+    if (lead.channel === 'voice' || lead.source === 'voice') return 'AI voice pickup';
+    if (lead.source === 'webchat') return 'website chat add-on';
+    if (lead.missedCall) return 'missed call text back';
+    return 'text message';
   }
 
   function renderLeads() {
@@ -115,7 +125,7 @@
     });
     var body = $('leadsBody');
     if (!leads.length) {
-      body.innerHTML = '<tr><td colspan="5" class="empty">No leads yet. Open <strong>Live demo</strong>, start a chat, and the lead will show up here.</td></tr>';
+      body.innerHTML = '<tr><td colspan="5" class="empty">No leads yet. Open <strong>Live demo</strong>, start a phone demo, and the lead will show up here.</td></tr>';
       return;
     }
     body.innerHTML = leads.map(function (l) {
@@ -146,7 +156,7 @@
       var l = data.lead;
       $('dTitle').textContent = l.name || l.phone || 'Lead';
       $('dMeta').textContent = (data.shop ? data.shop.name + ' · ' : '') +
-        'Source: ' + (l.missedCall ? 'missed call' : l.source === 'webchat' ? 'website chat' : 'SMS') +
+        'Source: ' + sourceText(l) +
         ' · ' + new Date(l.createdAt).toLocaleString();
       $('dFields').innerHTML =
         field('Phone', l.phone || 'Not given') +
@@ -181,6 +191,9 @@
     $('shopCancel').hidden = true;
     ['fName', 'fCity', 'fPhone', 'fAlert', 'fTwilio', 'fHours', 'fServices'].forEach(function (id) { $(id).value = ''; });
     $('fTextBack').value = TPL_TEXTBACK;
+    $('fVoiceGreeting').value = TPL_VOICE_GREETING;
+    $('fVoicePickup').checked = true;
+    $('fWebchat').checked = false;
     $('fEmergency').value = TPL_EMERGENCY;
     $('fGreeting').value = TPL_GREETING;
     $('fColor').value = '#0b5cab';
@@ -200,6 +213,9 @@
     $('fHours').value = s.hours || '';
     $('fServices').value = s.services || '';
     $('fTextBack').value = s.textBack || TPL_TEXTBACK;
+    $('fVoiceGreeting').value = s.voiceGreeting || TPL_VOICE_GREETING;
+    $('fVoicePickup').checked = s.voicePickup !== false;
+    $('fWebchat').checked = s.webchatAddon === true;
     $('fEmergency').value = s.emergency || TPL_EMERGENCY;
     $('fGreeting').value = s.greeting || TPL_GREETING;
     $('fColor').value = /^#[0-9a-fA-F]{6}$/.test(s.color || '') ? s.color : '#0b5cab';
@@ -219,12 +235,13 @@
         '<div class="shop-meta">' +
           esc([s.city, s.hours].filter(Boolean).join(' · ') || 'No hours set') + '<br>' +
           'Shop phone: ' + esc(s.phone || 'not set') + '<br>' +
-          'Twilio: ' + esc(s.twilioNumber || 'not set') + ' · Alerts: ' + esc(s.alertNumber || 'dashboard only') +
+          'Twilio: ' + esc(s.twilioNumber || 'not set') + ' · Alerts: ' + esc(s.alertNumber || 'dashboard only') + '<br>' +
+          'AI voice pickup: ' + (s.voicePickup !== false ? 'On' : 'Off') + ' · Website chat add-on: ' + (s.webchatAddon ? 'On' : 'Off') +
         '</div>' +
         '<div class="shop-actions">' +
-          '<button class="btn small" type="button" data-action="demo" data-id="' + esc(s.id) + '">Test in demo</button>' +
+          '<button class="btn small" type="button" data-action="demo" data-id="' + esc(s.id) + '">' + (s.webchatAddon ? 'Show chat demo' : 'Show phone demo') + '</button>' +
           '<button class="btn ghost small" type="button" data-action="edit" data-id="' + esc(s.id) + '">Edit</button>' +
-          '<button class="btn ghost small" type="button" data-action="copy" data-id="' + esc(s.id) + '">Copy chat code</button>' +
+          (s.webchatAddon ? '<button class="btn ghost small" type="button" data-action="copy" data-id="' + esc(s.id) + '">Copy chat add-on code</button>' : '') +
           (s.demo ? '' : '<button class="btn ghost small danger" type="button" data-action="delete" data-id="' + esc(s.id) + '">Delete</button>') +
         '</div>' +
       '</div>';
@@ -254,15 +271,24 @@
 
   function renderDemoSelect() {
     var sel = $('demoShop');
+    var phoneMode = demoMode === 'phone';
+    document.querySelectorAll('#demoMode .seg-btn').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-demo') === demoMode);
+    });
+    $('demoTitle').textContent = phoneMode ? 'Phone service demo' : 'Website chat add-on demo';
+    $('demoSub').textContent = phoneMode
+      ? 'Missed-call text back and AI voice pickup. This is what a caller gets when the shop misses a call.'
+      : 'The chat bubble on a shop website. Turn it on for the shop in Shops.';
+    sel.hidden = phoneMode;
     if (!state.shops.length) { sel.innerHTML = ''; return; }
     if (!state.shops.some(function (s) { return s.id === demoShopId; })) demoShopId = state.shops[0].id;
     sel.innerHTML = state.shops.map(function (s) {
-      return '<option value="' + esc(s.id) + '">' + esc(s.name) + '</option>';
+      return '<option value="' + esc(s.id) + '">' + esc(s.name) + (s.webchatAddon ? '' : ' (add-on off)') + '</option>';
     }).join('');
     sel.value = demoShopId;
-    var src = '/preview?shop=' + encodeURIComponent(demoShopId);
+    var src = phoneMode ? '/phone?embed=1' : '/preview?shop=' + encodeURIComponent(demoShopId);
     if ($('demoFrame').getAttribute('src') !== src) $('demoFrame').setAttribute('src', src);
-    $('openPreview').setAttribute('href', src);
+    $('openPreview').setAttribute('href', phoneMode ? '/phone' : src);
   }
 
   // ---------------------------------------------------------- install
@@ -274,11 +300,15 @@
       ? 'None since last restart'
       : fallbacks + (fallbacks === 1 ? ' time' : ' times') + ' since last restart';
     if (fallbacks > 0 && c.lastAiFallbackAt) fallbackText += ' (last ' + new Date(c.lastAiFallbackAt).toLocaleTimeString() + ')';
+    var addonCount = state.shops.filter(function (s) { return s.webchatAddon; }).length;
+    var voiceCount = state.shops.filter(function (s) { return s.voicePickup !== false; }).length;
     var statuses = [
-      { label: 'AI replies', ok: !!c.ai, on: 'Connected (AI model)', off: 'Scripted fallback (still collects leads)' },
-      { label: 'AI answer wait limit', ok: true, on: (c.aiTimeoutSec || 15) + ' seconds, then guided questions', off: '' },
+      { label: 'AI replies', ok: !!c.ai, on: 'Connected (phone, text, and chat)', off: 'Guided questions only (still collects leads)' },
+      { label: 'AI answer wait limit', ok: true, on: '15 seconds on chat and text, ' + (c.voiceAiTimeoutSec || 8) + ' seconds on calls, then guided questions', off: '' },
       { label: 'Slow AI replies', ok: fallbacks === 0, on: fallbackText, off: fallbackText },
-      { label: 'Twilio SMS and calls', ok: !!c.twilio, on: 'Connected', off: 'Not connected yet' },
+      { label: 'Twilio phone (text back + AI voice pickup)', ok: !!c.twilio, on: 'Connected', off: 'Not connected yet' },
+      { label: 'AI voice pickup', ok: voiceCount > 0, on: 'On for ' + voiceCount + ' shop' + (voiceCount === 1 ? '' : 's') + (c.twilio ? '' : ' (Twilio still needed)'), off: 'Off for all shops' },
+      { label: 'Website chat add-on', ok: addonCount > 0, on: 'On for ' + addonCount + ' shop' + (addonCount === 1 ? '' : 's'), off: 'Off (add-on)' },
       { label: 'Dashboard passcode', ok: !!c.dashboardLock, on: 'On', off: 'Off (fine for local demo)' },
     ];
     $('statusGrid').innerHTML = statuses.map(function (s) {
@@ -289,20 +319,25 @@
     $('installList').innerHTML = state.shops.map(function (s) {
       var enc = encodeURIComponent(s.id);
       var voice = base + '/t/' + enc + '/voice';
-      var result = base + '/t/' + enc + '/voice-result';
       var sms = base + '/t/' + enc + '/sms';
       function copyRow(label, sub, value) {
         return '<div class="install-row"><div class="install-label">' + esc(label) + ' <span class="muted small">' + esc(sub) + '</span></div>' +
           '<div class="copy-row"><code>' + esc(value) + '</code><button class="btn ghost small" type="button" data-copy="' + esc(value) + '">Copy</button></div></div>';
       }
+      var phoneMode = s.voicePickup !== false
+        ? 'AI voice pickup answers missed calls. The caller also gets a text back.'
+        : 'Text back only. The caller gets a text and no AI voice answer.';
+      var addonBlock = s.webchatAddon
+        ? copyRow('Chat snippet', 'Paste before the closing body tag on every page of the shop website.', snippetFor(s.id))
+        : '<div class="install-row"><div class="install-label">Off for this shop</div><p class="muted small">Turn on "Website chat add-on" in Shops to get the chat snippet.</p></div>';
       return '<div class="panel install-card">' +
         '<h3>' + esc(s.name) + '</h3>' +
-        copyRow('Website chat snippet', 'Paste before the closing body tag on every page of the shop website.', snippetFor(s.id)) +
-        '<h4>Twilio webhooks</h4>' +
+        '<h4>Phone service (main)</h4>' +
         copyRow('Voice webhook', 'Set this on the Twilio phone number.', voice) +
         copyRow('SMS webhook', 'Set this on the Twilio phone number.', sms) +
-        copyRow('Call result webhook', 'Used automatically by the voice webhook. No need to paste it in Twilio.', result) +
-        '<p class="muted small">Forward the shop phone to the Twilio number when the line is busy or unanswered. The shop sees the customer number as the caller ID.</p>' +
+        '<p class="muted small">Forward the shop\'s missed or busy calls to the Twilio number. ' + phoneMode + ' The shop sees the customer number as the caller ID.</p>' +
+        '<h4>Website chat add-on</h4>' +
+        addonBlock +
         '</div>';
     }).join('');
   }
@@ -359,6 +394,13 @@
     renderDemoSelect();
   });
 
+  $('demoMode').addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-demo]');
+    if (!btn) return;
+    demoMode = btn.getAttribute('data-demo');
+    renderDemoSelect();
+  });
+
   $('shopForm').addEventListener('submit', async function (e) {
     e.preventDefault();
     var body = {
@@ -370,6 +412,9 @@
       hours: $('fHours').value.trim(),
       services: $('fServices').value.trim(),
       textBack: $('fTextBack').value.trim(),
+      voiceGreeting: $('fVoiceGreeting').value.trim(),
+      voicePickup: $('fVoicePickup').checked,
+      webchatAddon: $('fWebchat').checked,
       emergency: $('fEmergency').value.trim(),
       greeting: $('fGreeting').value.trim(),
       color: $('fColor').value,
@@ -397,6 +442,8 @@
     var action = btn.getAttribute('data-action');
     if (action === 'demo') {
       demoShopId = id;
+      var chosen = state.shops.find(function (s) { return s.id === id; });
+      demoMode = chosen && chosen.webchatAddon ? 'chat' : 'phone';
       switchTab('demo');
     } else if (action === 'edit') {
       editShop(id);

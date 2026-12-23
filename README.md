@@ -1,10 +1,12 @@
 # LeadCatcher for HVAC shops
 
-A small web app that gives each HVAC shop:
+A small web app that gives each HVAC shop a phone service that catches missed calls. Website chat is an add-on.
 
-1. **A chat assistant on their website.** One line of code adds a chat bubble to every page. The assistant answers visitors, collects name, phone, address, and the problem, then sends the owner a text alert. Leads show up in the dashboard.
-2. **Missed-call text-back.** When the shop misses a call, the caller gets a text back in under a minute. Replies go to the AI assistant, which collects the same lead details and alerts the owner.
-3. **A dashboard** with all leads, full conversations, urgent flags, status (new / contacted / booked / lost), and a one-page install guide for each shop.
+1. **Phone service (main):**
+   - **Missed-call text back.** The shop forwards missed or busy calls to a Twilio number. The caller gets a friendly text back in under a minute. Replies go to the AI assistant, which collects the lead details and alerts the owner.
+   - **AI voice pickup.** When the shop misses a call, the assistant answers the phone. It talks to the caller, answers questions, takes the problem, name, and address, and sends the lead to the shop. It uses Twilio speech recognition and text-to-speech, so there are no extra services to set up.
+2. **Website chat add-on.** Turn it on per shop. One line of code adds a chat bubble to every page of the shop website. The assistant answers visitors, collects name, phone, address, and the problem, then sends the owner a text alert.
+3. **A dashboard** with all leads, full conversations, urgent flags, status (new / contacted / booked / lost), and an install guide for each shop.
 
 It has **zero npm dependencies**. It runs on Node.js 18 or newer.
 
@@ -21,13 +23,14 @@ The app reads `.env` from its own folder on start. You can also set the same var
 Open `http://localhost:3000`.
 
 - **Leads tab:** every lead and conversation.
-- **Live demo tab:** a sample HVAC website with the chat widget installed. Use it on sales calls.
-- **Shops tab:** add each HVAC company. Each shop gets its own widget, messages, and phone number.
-- **Install tab:** copy the website snippet and Twilio webhook URLs for each shop.
+- **Live demo tab:** the phone service demo (missed-call text back and AI voice pickup) and the website chat add-on demo. Use it on sales calls. The public phone demo is also at `/phone`.
+- **Shops tab:** add each HVAC company. Each shop gets its own phone service, and the website chat add-on can be switched on per shop.
+- **Install tab:** copy the Twilio webhook URLs and, when the add-on is on, the website chat snippet.
+- **Control app (`/control`):** a phone-friendly dashboard. The **Testing** tab can test text back, AI voice pickup, and the chat add-on against the demo shop with no Twilio number needed.
 
-Without an AI key, the assistant uses a built-in scripted flow. It still collects every lead. Add an AI key for natural replies.
+Without an AI key, the assistant uses built-in guided questions. It still collects every lead, on calls, texts, and chat.
 
-If the AI model does not answer within 15 seconds, the chat switches to the built-in guided questions for that reply. The lead is still saved. The **Install** tab shows the wait limit and how many times the chat used the guided questions since the last restart.
+If the AI model does not answer within 15 seconds (8 seconds on phone calls), the app switches to guided questions for that reply. The lead is still saved. The **Install** tab shows the wait limits and how many times the app used the guided questions since the last restart.
 
 ## Environment variables
 
@@ -38,8 +41,8 @@ Copy `.env.example` to `.env` for local runs, or set these on your host. The app
 | `PORT` | Port to listen on. Default `3000`. Most hosts set this. |
 | `BASE_URL` | Public HTTPS URL of the app, e.g. `https://your-app.onrender.com`. Used for links and Twilio signature checks. |
 | `DASHBOARD_KEY` | Optional passcode for the dashboard and API. Set it in production. |
-| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio credentials. Needed for missed-call text-back and SMS replies. |
-| `AI_API_KEY` | API key for an OpenAI-compatible chat model. Turns on AI replies. |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio credentials. Needed for real missed-call text back, AI voice pickup, SMS replies, and owner alerts. |
+| `AI_API_KEY` | API key for an OpenAI-compatible chat model. Turns on AI replies for calls, texts, and chat. |
 | `AI_BASE_URL` | API base URL. Default `https://api.openai.com/v1`. |
 | `AI_MODEL` | Model name. Default `gpt-4o-mini`. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Free Upstash Redis REST credentials. Keeps lead data across Render free restarts. Optional locally. |
@@ -70,7 +73,7 @@ Setup (about 3 minutes):
 2. Click **Create Database**. Pick a name (for example `leadcatcher`), choose a region near your Render region, and keep TLS on. Create it.
 3. Open the database and find the **REST API** section (or **Connect** > **REST**). Copy the `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` values.
 4. In Render: open your service > **Environment** > **Add Environment Variable**. Add `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. Save. Render redeploys the service.
-5. Open the app, start a chat in **Live demo**, then check the Upstash **Data Browser**. You should see the key `leadcatcher:db` with your leads inside.
+5. Open the app, start a phone or chat test in **Control** > **Testing**, then check the Upstash **Data Browser**. You should see the key `leadcatcher:db` with your leads inside.
 
 The app also accepts the names `KV_REST_API_URL` and `KV_REST_API_TOKEN`. You can change the key name with `STORE_KEY`.
 
@@ -81,41 +84,48 @@ How it works:
 - One save is 1 command. A restart reads 1 command. The 500K monthly command limit fits thousands of leads a month.
 - If Upstash cannot be reached at start, the app logs the error and uses its local file for that run.
 
-## Connect a shop website
+## Connect the phone service (Twilio)
 
-In the dashboard **Install** tab, copy the shop's chat snippet:
+The phone service is the main product. Twilio is not free: a Canadian number is about $1–2 a month, plus small fees for texts, voice minutes, and speech recognition.
+
+1. Create a Twilio account and buy a Canadian number that supports SMS and voice.
+2. On the number, set **Voice webhook** to `https://YOUR-APP/t/{shopId}/voice` and **SMS webhook** to `https://YOUR-APP/t/{shopId}/sms` (open the Install tab for exact URLs).
+3. In the shop's phone system or carrier, forward missed or busy calls to the Twilio number. The shop keeps its own number.
+4. Fill in the shop's **Business phone** (the real shop phone), **Owner alert phone**, and **Twilio number** in the Shops tab.
+5. Leave **AI voice pickup** checked if the assistant should answer missed calls by voice. Uncheck it to send only the text back.
+6. Complete Twilio's sender registration for Canadian SMS. Twilio shows the steps when you buy the number.
+7. Keep `TWILIO_VALIDATE` at its default (on) in production. The app checks Twilio's request signature.
+
+Caller flow with AI voice pickup on: the shop misses a call -> the carrier forwards it to the Twilio number -> the caller gets the shop's text-back message -> the assistant answers the call and talks with the caller -> it collects the problem, name, and address -> it says goodbye and hangs up -> the lead is saved and the owner gets a text alert. If the caller does not answer the voice questions, the call ends politely and the lead stays in the dashboard.
+
+Caller flow with AI voice pickup off: the caller gets the text-back message and a short spoken message that says a text was sent -> the caller's text reply starts the assistant conversation -> the owner gets a text alert when details are collected.
+
+Emergency rule: if a call or message mentions a gas smell, rotten egg or sulfur smell, carbon monoxide alarm, smoke, or fire, the assistant tells the person to leave and call 911 or the gas utility, flags the lead URGENT, and alerts the owner right away. This rule works with or without an AI key. If the caller has no heat and a baby, an infant, an older person, or someone sick at home, the lead is marked urgent, but the assistant does not tell them to call 911.
+
+## Website chat add-on
+
+Website chat is off for new shops by default. To sell it:
+
+1. Open **Shops**, edit the shop, and check **Website chat add-on**. Save.
+2. Open **Install**, find the shop, and copy the chat snippet:
 
 ```html
 <script src="https://YOUR-APP-URL/widget.js" data-shop="SHOP_ID" async></script>
 ```
 
-Paste it before the closing `</body>` tag on the shop's website:
+3. Paste it before the closing `</body>` tag on the shop's website:
+   - **WordPress:** add a Custom HTML block in the footer or use an "insert headers and footers" plugin.
+   - **Wix:** Settings > Custom Code > Add code to all pages, body end.
+   - **Squarespace:** Settings > Advanced > Code Injection > Footer.
+   - **Custom site:** give the line to the shop's web person.
 
-- **WordPress:** add a Custom HTML block in the footer or use a "insert headers and footers" plugin.
-- **Wix:** Settings > Custom Code > Add code to all pages, body end.
-- **Squarespace:** Settings > Advanced > Code Injection > Footer.
-- **Custom site:** give the line to the shop's web person.
-
-The widget loads in an isolated layer, so the shop's styles do not break it. The shop can change the widget color in the Shops tab.
-
-## Connect phone text-back (Twilio)
-
-1. Create a Twilio account and buy a Canadian number that supports SMS and voice.
-2. On the number, set **Voice webhook** to `https://YOUR-APP/t/{shopId}/voice` and **SMS webhook** to `https://YOUR-APP/t/{shopId}/sms` (open the Install tab for exact URLs).
-3. In the shop's phone system or carrier, forward calls to the Twilio number when busy or not answered (or forward all calls and let the app ring the shop's real phone first for 20 seconds).
-4. Fill in the shop's **Business phone** (the real phone to ring) and **Owner alert phone** in the Shops tab.
-5. Complete Twilio's sender registration for Canadian SMS. Twilio shows the steps when you buy the number.
-6. Keep `TWILIO_VALIDATE` at its default (on) in production. The app checks Twilio's request signature.
-
-Caller flow: caller dials the shop -> Twilio rings the shop's real phone for 20 seconds -> if nobody answers, the caller gets the shop's text-back message -> the caller's reply starts the assistant conversation -> the owner gets a text alert when details are collected.
-
-Emergency rule: if a message mentions a gas smell, carbon monoxide alarm, smoke, or fire, the assistant tells the person to leave and call 911 or the gas utility, flags the lead URGENT, and alerts the owner right away. This rule works with or without an AI key.
+When the add-on is off, the widget does not load and the chat API refuses messages for that shop. The widget loads in an isolated layer, so the shop's styles do not break it. The shop can change the widget color and greeting in the Shops tab.
 
 ## Host it
 
 Render (or any Node.js host):
 
-1. Put the `hvac-ai-tool` folder in a Git repository.
+1. Put this folder in a Git repository.
 2. In Render, create a **Web Service** from that repo.
 3. Build command: none. Start command: `npm start`.
 4. Add the environment variables above.
@@ -124,5 +134,7 @@ Render (or any Node.js host):
 ## Limits
 
 - The built-in JSON storage fits a small number of shops. Upstash Redis free plan holds 250 MB, which is far more than a small lead list needs.
+- The public phone demo (`/phone`) uses the demo shop only and is rate limited. It saves demo leads in the dashboard.
 - The website widget asks for a phone number during the chat. It has basic spam rate limiting.
 - The AI can make mistakes. Check the conversation in the dashboard before you rely on the details.
+- Free OpenRouter models have daily limits (50 requests a day) and can be slow. Each call turn, text turn, and chat turn is one request.

@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LeadCatcher Phone — Missed-call text back and AI voice pickup</title>
+  <style>
+    :root {
+      --ink: #0f172a;
+      --muted: #64748b;
+      --line: #e2e8f0;
+      --brand: #0b5cab;
+      --brand-dark: #084a8c;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      color: var(--ink);
+      background: linear-gradient(180deg, #eff6ff 0%, #f8fafc 45%, #f8fafc 100%);
+      font-size: 15px;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+    .ph-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 24px;
+      background: #fff;
+      border-bottom: 1px solid var(--line);
+      flex-wrap: wrap;
+    }
+    .ph-brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 17px; letter-spacing: -0.01em; }
+    .ph-mark {
+      width: 32px; height: 32px; border-radius: 9px; background: var(--brand); color: #fff;
+      display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700;
+    }
+    .ph-link { color: var(--brand); font-weight: 600; font-size: 13px; text-decoration: none; }
+    .ph-link:hover { text-decoration: underline; }
+    .ph-wrap {
+      max-width: 1060px;
+      margin: 0 auto;
+      padding: 30px 24px 40px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(320px, 420px);
+      gap: 34px;
+      align-items: start;
+    }
+    .ph-eyebrow {
+      display: inline-block;
+      font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+      color: #075985; background: #e0f2fe; border-radius: 999px; padding: 5px 11px; margin-bottom: 12px;
+    }
+    .ph-copy h1 { font-size: clamp(28px, 4.4vw, 40px); line-height: 1.1; letter-spacing: -0.02em; margin: 0 0 12px; }
+    .ph-copy > p { color: #334155; font-size: 16px; max-width: 520px; margin: 0 0 20px; }
+    .ph-points { display: flex; flex-direction: column; gap: 12px; margin: 0 0 20px; max-width: 520px; }
+    .ph-points div { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; }
+    .ph-points strong { font-size: 14px; }
+    .ph-points span { color: var(--muted); font-size: 13px; }
+    .ph-note { color: var(--muted); font-size: 13px; max-width: 520px; margin: 0; }
+    .ph-phone { display: flex; flex-direction: column; gap: 10px; }
+    .ph-tabs {
+      display: flex; gap: 4px; background: #e2e8f0; border-radius: 11px; padding: 4px;
+    }
+    .ph-tab {
+      flex: 1; border: 0; background: transparent; border-radius: 8px; padding: 9px 8px;
+      font: inherit; font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer;
+    }
+    .ph-tab.active { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14); }
+    .ph-device {
+      background: #fff; border: 1px solid var(--line); border-radius: 22px; overflow: hidden;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.14);
+      display: flex; flex-direction: column;
+    }
+    .ph-top {
+      display: flex; align-items: center; gap: 11px; padding: 14px 16px;
+      background: var(--brand); color: #fff;
+    }
+    .ph-avatar {
+      width: 38px; height: 38px; border-radius: 50%; background: rgba(255, 255, 255, 0.22);
+      display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px; flex: none;
+    }
+    .ph-name { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ph-status { font-size: 12px; opacity: 0.88; }
+    .ph-thread {
+      height: 330px; overflow-y: auto; background: #f8fafc; padding: 14px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .ph-bubble {
+      max-width: 86%; padding: 9px 12px; border-radius: 14px; font-size: 14px;
+      white-space: pre-line; overflow-wrap: anywhere;
+    }
+    .ph-bubble.bot { align-self: flex-start; background: #fff; border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+    .ph-bubble.user { align-self: flex-end; background: var(--brand); color: #fff; border-bottom-right-radius: 4px; }
+    .ph-bubble.sys { align-self: center; background: #e2e8f0; color: #475569; font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 999px; max-width: 100%; text-align: center; }
+    .ph-bubble.typing { letter-spacing: 2px; color: var(--muted); }
+    .ph-bubble.err { align-self: flex-start; background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+    .ph-quick { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px 0; background: #fff; }
+    .ph-quick button {
+      border: 1px solid var(--line); background: #f8fafc; border-radius: 999px; padding: 5px 10px;
+      font: inherit; font-size: 12px; color: #334155; cursor: pointer;
+    }
+    .ph-quick button:hover { background: #eef2f7; }
+    .ph-form { display: flex; gap: 8px; padding: 10px 12px 12px; background: #fff; }
+    .ph-form input {
+      flex: 1; min-width: 0; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 12px;
+      font: inherit; font-size: 14px; color: var(--ink); background: #fff; outline: none;
+    }
+    .ph-form input:focus { border-color: var(--brand); }
+    .ph-form button {
+      border: 0; border-radius: 10px; padding: 0 16px; background: var(--brand); color: #fff;
+      font: inherit; font-weight: 600; font-size: 14px; cursor: pointer;
+    }
+    .ph-form button:disabled { opacity: 0.6; cursor: default; }
+    .ph-foot { color: var(--muted); font-size: 12px; text-align: center; margin: 0; }
+    body.embed { background: #f8fafc; }
+    body.embed .ph-head, body.embed .ph-copy { display: none; }
+    body.embed .ph-wrap { max-width: 460px; grid-template-columns: 1fr; padding: 16px 12px 18px; }
+    body.embed .ph-thread { height: 360px; }
+    @media (max-width: 860px) {
+      .ph-wrap { grid-template-columns: 1fr; padding: 20px 16px 32px; gap: 22px; }
+      .ph-head { padding: 12px 16px; }
+      .ph-thread { height: 280px; }
+      body.embed .ph-wrap { padding: 12px 10px 14px; }
+      body.embed .ph-thread { height: 330px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="ph-head">
+    <div class="ph-brand"><span class="ph-mark">LC</span><span>LeadCatcher Phone</span></div>
+    <a class="ph-link" href="/preview" target="_blank" rel="noopener">Website chat add-on demo</a>
+  </header>
+
+  <main class="ph-wrap">
+    <section class="ph-copy">
+      <span class="ph-eyebrow">Missed-call text back + AI voice pickup</span>
+      <h1>Never miss another service call.</h1>
+      <p>When nobody answers the shop phone, the caller gets a text in under a minute. Or the AI answers the call, takes the problem, name, and address, and sends the lead to the shop.</p>
+      <div class="ph-points">
+        <div><strong>1. Text back fast</strong><span>The caller gets a friendly text and can reply right away.</span></div>
+        <div><strong>2. AI answers by voice</strong><span>It talks to the caller, answers questions, and takes the details.</span></div>
+        <div><strong>3. Lead in your hand</strong><span>You get a text alert and the full conversation in the dashboard.</span></div>
+      </div>
+      <p class="ph-note">This is a text preview of the phone service. On a real call the assistant speaks each reply and listens to the caller. The website chat bot is an add-on.</p>
+    </section>
+
+    <section class="ph-phone">
+      <div class="ph-tabs" role="group" aria-label="Phone service demo">
+        <button type="button" class="ph-tab active" data-mode="sms">Missed-call text back</button>
+        <button type="button" class="ph-tab" data-mode="voice">AI voice pickup</button>
+      </div>
+      <div class="ph-device">
+        <div class="ph-top">
+          <div class="ph-avatar" id="phAvatar">?</div>
+          <div>
+            <div class="ph-name" id="phName">Heating &amp; Cooling</div>
+            <div class="ph-status" id="phStatus">Text messages</div>
+          </div>
+        </div>
+        <div class="ph-thread" id="phThread" aria-live="polite"></div>
+        <div class="ph-quick" id="phQuick"></div>
+        <form class="ph-form" id="phForm" autocomplete="off">
+          <input id="phInput" maxlength="1000" placeholder="Type the caller's reply…" aria-label="Caller message">
+          <button type="submit" id="phSend">Send</button>
+        </form>
+      </div>
+      <p class="ph-foot">Demo only. Messages go to the demo shop.</p>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+      if (new URLSearchParams(window.location.search).get('embed') === '1') document.body.classList.add('embed');
+      var $ = function (id) { return document.getElementById(id); };
+      var cfg = null;
+      var mode = 'sms';
+      var sid = '';
+      var busy = false;
+      var QUICK = {
+        sms: ['My furnace stopped working', 'I smell gas', 'Mike', '123 Main St', "Yes, it's urgent"],
+        voice: ['My furnace stopped working', 'I smell gas', 'Mike', '123 Main St']
+      };
+
+      function newSid() {
+        return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      }
+
+      function add(role, text) {
+        var d = document.createElement('div');
+        d.className = 'ph-bubble ' + role;
+        d.textContent = text;
+        $('phThread').appendChild(d);
+        $('phThread').scrollTop = $('phThread').scrollHeight;
+        return d;
+      }
+
+      function renderQuick() {
+        var list = QUICK[mode] || QUICK.sms;
+        $('phQuick').innerHTML = '';
+        list.forEach(function (text) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = text;
+          b.addEventListener('click', function () { send(text); });
+          $('phQuick').appendChild(b);
+        });
+      }
+
+      function loadConfig() {
+        return fetch('/api/demo/phone/config')
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            if (!data) return;
+            cfg = data;
+            $('phName').textContent = data.name || 'Demo shop';
+            $('phAvatar').textContent = (data.name || '?').trim().charAt(0).toUpperCase() || '?';
+          })
+          .catch(function () { cfg = null; });
+      }
+
+      function reset() {
+        sid = newSid();
+        busy = false;
+        $('phSend').disabled = false;
+        $('phThread').innerHTML = '';
+        renderQuick();
+        var isSms = mode === 'sms';
+        $('phStatus').textContent = isSms ? 'Text messages · missed call' : 'Incoming call · AI picks up';
+        $('phInput').placeholder = isSms ? "Type the caller's reply…" : 'Type what the caller says…';
+        if (!cfg) return;
+        if (isSms) {
+          add('sys', 'Missed call · the caller gets a text');
+          add('bot', cfg.textBack);
+        } else {
+          add('sys', 'Missed call · the assistant answers');
+          add('bot', cfg.voiceGreeting);
+        }
+      }
+
+      function send(text) {
+        var msg = String(text || '').trim();
+        if (!msg || busy) return;
+        if (!cfg) {
+          loadConfig().then(function () { if (cfg) reset(); });
+          return;
+        }
+        busy = true;
+        $('phSend').disabled = true;
+        add('user', msg);
+        var typing = add('bot', '…');
+        typing.classList.add('typing');
+        fetch('/api/demo/phone/message', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: mode, sessionId: sid, text: msg })
+        })
+          .then(function (r) {
+            return r.json().then(function (d) { return { ok: r.ok, data: d }; }).catch(function () { return { ok: false, data: {} }; });
+          })
+          .then(function (res) {
+            typing.remove();
+            if (res.ok && res.data && res.data.reply) {
+              add('bot', res.data.reply);
+              if (res.data.emergency) {
+                add('sys', 'Emergency reply · lead marked urgent · the shop got a text alert');
+              } else if (res.data.done) {
+                add('sys', mode === 'sms' ? 'Lead saved · the shop got a text alert' : 'Call ended · lead saved · the shop got a text alert');
+                $('phStatus').textContent = mode === 'sms' ? 'Lead saved' : 'Call ended · lead saved';
+              }
+            } else {
+              add('err', (res.data && res.data.error) || 'Something went wrong. Please try again.');
+            }
+          })
+          .catch(function () {
+            typing.remove();
+            add('err', 'Connection failed. Please try again.');
+          })
+          .then(function () {
+            busy = false;
+            $('phSend').disabled = false;
+            try { $('phInput').focus(); } catch (e) {}
+          });
+      }
+
+      $('phForm').addEventListener('submit', function (e) {
+        e.preventDefault();
+        var text = $('phInput').value;
+        $('phInput').value = '';
+        send(text);
+      });
+
+      document.querySelectorAll('.ph-tab').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var next = btn.getAttribute('data-mode');
+          if (busy || next === mode) return;
+          mode = next;
+          document.querySelectorAll('.ph-tab').forEach(function (b) {
+            b.classList.toggle('active', b === btn);
+          });
+          reset();
+        });
+      });
+
+      loadConfig().then(function () { reset(); });
+    })();
+  </script>
+</body>
+</html>

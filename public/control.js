@@ -7,41 +7,43 @@
   var sheetLeadId = null;
   var testSession = 'dash-test-' + Date.now();
   var testBusy = false;
-  var testChannel = 'webchat';
+  var testChannel = 'sms';
 
   var QUICK = {
-    webchat: ['My furnace stopped working', 'I smell gas', 'Mike', '250-555-0199', '123 Main St', "Yes, it's urgent"],
     sms: ['My furnace stopped working', 'I smell gas', 'Mike', '123 Main St', "Yes, it's urgent"],
+    voice: ['My furnace stopped working', 'I smell gas', 'Mike', '123 Main St'],
+    webchat: ['My furnace stopped working', 'I smell gas', 'Mike', '250-555-0199', '123 Main St', "Yes, it's urgent"],
   };
   var CHANNEL_NOTE = {
-    webchat: 'Website chat asks for the problem, name, phone, and address.',
     sms: 'Text message mode uses the same assistant as phone texts. The caller number is known, so it does not ask for a phone. Real customer texts start when Twilio is connected (Status tab).',
+    voice: 'AI voice pickup mode uses the same assistant as phone calls. Type what the caller says out loud. On a real call the assistant speaks the reply. The caller number is known from caller ID, so it does not ask for a phone.',
+    webchat: 'Website chat add-on asks for the problem, name, phone, and address. It only runs for shops with the add-on turned on.',
   };
 
   var SCRIPTS = [
     {
       title: 'Opener (15 seconds)',
-      text: '"Hi, is the owner or manager there? ... Hi [name], this is [Your name] from LeadCatcher. I help HVAC companies get more leads from their website. Can I ask you one quick question?"',
+      text: '"Hi, is the owner or manager there? ... Hi [name], this is [Your name] from LeadCatcher. I help HVAC companies stop losing calls. Can I ask you one quick question?"',
     },
     {
       title: 'Ask (30 seconds)',
-      text: '"When someone visits your website after hours or while you are on a job, what happens to that visitor?"\n\nListen. Then say:\n"Most shops lose that visitor. I put a chat helper on your website. It asks for the problem, name, phone, and address, and saves it as a lead you can call back."',
+      text: '"When nobody answers the shop phone after hours or while you are on a job, what happens to that caller?"\n\nListen. Then say:\n"Most shops lose that caller. I set up missed-call text back. The caller gets a text in under a minute. And the AI can answer the missed call by voice, take the problem, name, and address, and send it to you."',
     },
     {
       title: 'Show (1 minute)',
-      text: '"Can I show you for one minute?"\n\n1. Open the Live demo tab and share your screen. Or ask them to open leadcatcher-hvac.onrender.com/preview on their phone.\n2. Click "Chat with us". Type: "My furnace stopped working".\n3. Give test answers: "Mike" > "250-555-0199" > "123 Main St" > "Yes, it\'s urgent".\n4. "See? The lead is saved with the name, phone, address, problem, and an URGENT flag."\n5. Show Leads in your dashboard. Open the lead. "Here is the full chat. You can set it to Contacted or Booked."\n6. Optional: start a new chat with "I smell gas". It tells the person to leave and call 911, and marks the lead URGENT.\n\nIf they cannot look now: "Can I show you in 10 minutes? What time works?"',
+      text: '"Can I show you for one minute?"\n\n1. Open the Live demo tab and share your screen. Or ask them to open leadcatcher-hvac.onrender.com/phone on their phone.\n2. Pick "Missed-call text back". The caller gets a text. Type: "My furnace stopped working".\n3. Answer as the caller: "Mike" > "123 Main St" > "Yes, it\'s urgent".\n4. "See? The lead is saved with the name, phone, address, problem, and an URGENT flag."\n5. Pick "AI voice pickup". On a real call the assistant answers the missed call and speaks. The lead is saved the same way.\n6. Show Leads in your dashboard. Open the lead. "Here is the full talk. You can set it to Contacted or Booked."\n7. Optional: type "I smell gas". The assistant tells the caller to leave and call 911, and marks the lead URGENT.\n\nIf they cannot look now: "Can I show you in 10 minutes? What time works?"',
     },
     {
       title: 'Price and close (30 seconds)',
-      text: '"The setup is $199 for the first three shops. Normal price is $400. After that it is $249 a month. I add it to your site, set your greeting and services, and test it. You get 14 days. If you do not like it, I refund the setup fee. Do you want one of the first three spots?"\n\nYES: "Great. I need five quick things: shop name, services, hours, business phone, and the email of your website person. I will send the one-line code today, and we can be live this week."\n\nNOT NOW: "No problem. When should I call back?" Write the day. Send the email the same day.',
+      text: '"The phone service is $199 setup for the first three shops. Normal price is $400. After that it is $249 a month. I set up your missed-call text back and AI voice pickup, connect it to your shop phone, and test it. You get 14 days. If you do not like it, I refund the setup fee. Do you want one of the first three spots?"\n\nWebsite chat is an add-on: +$49 a month. Offer it after they say yes to the phone service.\n\nYES: "Great. I need five quick things: shop name, services, hours, business phone, and the best number for owner text alerts. I will send the simple steps today, and we can be live this week."\n\nNOT NOW: "No problem. When should I call back?" Write the day. Send the email the same day.',
     },
     {
       title: 'If they ask',
-      text: '"How much?" → $199 setup for the first 3 shops (then $400). $249 a month. 14-day refund.\n\n"Too expensive." → "One extra repair job can cover the month. And you have 14 days to try it."\n\n"Is it a real person or AI?" → "It is AI, with short guided questions if the AI is slow. It answers questions about your services and hours. For real problems, it hands the customer to you."\n\n"I already have a contact form." → "A form waits for people. The chat starts the talk and asks for the phone number. Same lead, more answers."\n\n"We are too busy already." → "Good. It catches the visitors you miss while you are on a job or after hours."\n\n"I don\'t want a robot on my site." → "It asks a few questions and stops. You read every chat. You call the customer yourself."\n\n"Missed-call text-back? Texts to me?" → "That is an add-on. I can set it up if you want it." Do not promise it now.\n\n"Can I log in and see my leads?" → "New leads come to me. I send each one to you by email or text, with the name, number, address, and problem." Client logins are not built yet. Do not share your passcode.\n\n"Send me an email." → "Sure, what is the best address?" Send it within 5 minutes. Call back in 2 days.\n\n"Not interested." → "No problem. Thanks for your time." Write "No". If they say "do not call again", write "DO NOT CALL" and never call back.',
+      text: '"How much?" → $199 setup for the first 3 shops (then $400). $249 a month. Website chat add-on: +$49 a month. 14-day refund.\n\n"Too expensive." → "One extra repair job can cover the month. And you have 14 days to try it."\n\n"Is it a real person or AI?" → "It is AI, with short guided questions if the AI is slow. On a call it sounds like a calm receptionist. It takes the details and hands the lead to you."\n\n"I already have a contact form." → "A form waits for people. A missed call is a person who wanted to hire you now. The text back and the AI voice pickup catch that caller."\n\n"We are too busy already." → "Good. It catches the calls you miss while you are on a job or after hours."\n\n"I don\'t want a robot answering my phone." → "It only answers calls you do not pick up. It takes the problem, name, and address. You call the customer back yourself."\n\n"Will it work with my phone number?" → "Yes. Keep your number. Forward missed or busy calls to our number. Your phone still rings first."\n\n"Website chat?" → "Website chat is an add-on. It is +$49 a month. I can add the chat bubble to your site with one line of code."\n\n"When can we start?" → "The phone service needs a number for your shop. I will set that up and test it with you. Most shops are ready in a few days."\n\n"Can I log in and see my leads?" → "New leads come to me. I send each one to you by email or text, with the name, number, address, and problem." Client logins are not built yet. Do not share your passcode.\n\n"Send me an email." → "Sure, what is the best address?" Send it within 5 minutes. Call back in 2 days.\n\n"Not interested." → "No problem. Thanks for your time." Write "No". If they say "do not call again", write "DO NOT CALL" and never call back.',
     },
     {
       title: 'Follow-up email',
-      text: 'Subject: The chat helper we talked about — 2-minute demo\n\nHi [Name],\n\nThanks for the call. Here is the demo: https://leadcatcher-hvac.onrender.com/preview\nTap "Chat with us" and type "My furnace stopped working".\n\nThe chat helper asks visitors for their name, phone, address, and the problem. It saves every lead and flags emergencies. Setup is $199 for the first three shops (normal $400), then $249 a month. 14-day refund.\n\nWant it on your website? Reply "yes" and I will send you the one-line code.\n\n[Your name]\n[Your phone] · [your email]',
+      text: 'Subject: Stop losing missed calls — 2-minute demo\n\nHi [Name],\n\nThanks for the call. Here is the demo: https://leadcatcher-hvac.onrender.com/phone\nPick "Missed-call text back" or "AI voice pickup" and try it.\n\nWhen you miss a call, the caller gets a text in under a minute. The AI can also answer the missed call, take the problem, name, and address, and send the lead to you. Setup is $199 for the first three shops (normal $400), then $249 a month. Website chat add-on: +$49 a month. 14-day refund.\n\nWant this for your shop? Reply "yes" and I will send the simple setup steps.\n\n[Your name]\n[Your phone] · [your email]',
     },
     {
       title: 'After every call',
@@ -103,9 +105,17 @@
   }
 
   function sourceBadge(lead) {
+    if (lead.channel === 'voice' || lead.source === 'voice') return '<span class="badge src-voice">AI voice pickup</span>';
+    if (lead.source === 'webchat') return '<span class="badge src-webchat">Website chat add-on</span>';
     if (lead.missedCall) return '<span class="badge src-missed">Missed call</span>';
-    if (lead.source === 'webchat') return '<span class="badge src-webchat">Website chat</span>';
-    return '<span class="badge">SMS</span>';
+    return '<span class="badge">Text message</span>';
+  }
+
+  function sourceText(lead) {
+    if (lead.channel === 'voice' || lead.source === 'voice') return 'AI voice pickup';
+    if (lead.source === 'webchat') return 'website chat add-on';
+    if (lead.missedCall) return 'missed call text back';
+    return 'text message';
   }
 
   // ---------------------------------------------------------- status
@@ -147,7 +157,7 @@
         ['Leads', st.leads || 0],
         ['Urgent', st.urgent || 0],
         ['Booked', st.booked || 0],
-        ['Website chats', st.webChats || 0],
+        ['Phone leads', st.phoneLeads || 0],
       ].map(function (it) {
         return '<div class="stat"><div class="num">' + esc(it[1]) + '</div><div class="lbl">' + esc(it[0]) + '</div></div>';
       }).join('');
@@ -184,7 +194,7 @@
       var l = data.lead;
       $('sTitle').textContent = l.name || l.phone || 'Lead';
       $('sMeta').textContent = (data.shop ? data.shop.name + ' · ' : '') +
-        'Source: ' + (l.missedCall ? 'missed call' : l.source === 'webchat' ? 'website chat' : 'SMS') +
+        'Source: ' + sourceText(l) +
         ' · ' + new Date(l.createdAt).toLocaleString();
       $('sFields').innerHTML =
         field('Phone', l.phone || 'Not given') +
@@ -259,9 +269,12 @@
 
   function introText() {
     if (testChannel === 'sms') {
-      return 'Text test ready. Type the caller message, or tap a quick message. The caller number is known, so the assistant will not ask for a phone.';
+      return 'Text back test ready. Type the caller message, or tap a quick message. The caller number is known, so the assistant will not ask for a phone.';
     }
-    return 'Test chat ready. Type a visitor message, or tap one of the quick messages above. Use "Remove test leads" when you are done.';
+    if (testChannel === 'voice') {
+      return 'Voice pickup test ready. Type what the caller says out loud. On a real call the assistant speaks the reply and listens. The caller number is known from caller ID.';
+    }
+    return 'Website chat add-on test ready. Type a visitor message, or tap a quick message above. Use "Remove test leads" when you are done.';
   }
 
   async function sendTest(text) {
@@ -272,9 +285,11 @@
     addBubble('user', msg);
     var start = performance.now();
     try {
-      var out = testChannel === 'sms'
-        ? await api('/api/sms-test', { method: 'POST', body: { shopId: 'demo-shop', sessionId: testSession, text: msg } })
-        : await api('/api/widget/demo-shop/message', { method: 'POST', body: { sessionId: testSession, text: msg } });
+      var out = testChannel === 'voice'
+        ? await api('/api/voice-test', { method: 'POST', body: { shopId: 'demo-shop', sessionId: testSession, text: msg } })
+        : testChannel === 'sms'
+          ? await api('/api/sms-test', { method: 'POST', body: { shopId: 'demo-shop', sessionId: testSession, text: msg } })
+          : await api('/api/widget/demo-shop/message', { method: 'POST', body: { sessionId: testSession, text: msg } });
       var ms = Math.round(performance.now() - start);
       var secs = (ms / 1000).toFixed(1) + 's';
       var path = out.emergency ? 'Emergency reply' : (out.guided ? 'Guided reply (AI was slow or off)' : 'AI reply');
@@ -423,6 +438,8 @@
 
   renderScripts();
   renderQuick();
+  $('channelNote').textContent = CHANNEL_NOTE[testChannel];
+  $('testInput').placeholder = testChannel === 'webchat' ? 'Type a visitor message…' : 'Type a caller message…';
   addBubble('bot', introText());
   loadStatus(true);
   setInterval(function () {
