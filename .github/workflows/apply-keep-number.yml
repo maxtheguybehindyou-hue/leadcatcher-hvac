@@ -1,0 +1,51 @@
+name: Apply keep-number update
+
+on:
+  push:
+    branches: [deploy-keep-number]
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: deploy-keep-number
+          fetch-depth: 0
+      - name: Download and verify files
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/incoming
+          dl() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 120 "$1" -o "$2"; }
+          dl https://paste.c-net.org/FloorWalter /tmp/incoming/server.part.00
+          dl https://paste.c-net.org/CrabsEnforcer /tmp/incoming/server.part.01
+          dl https://paste.c-net.org/DazzleLoads /tmp/incoming/server.part.02
+          cat /tmp/incoming/server.part.00 /tmp/incoming/server.part.01 /tmp/incoming/server.part.02 > /tmp/incoming/server.js
+          dl https://paste.rs/64QnW /tmp/incoming/app.js
+          dl https://paste.c-net.org/PublicMorose /tmp/incoming/index.html
+          dl https://paste.c-net.org/CrashStool /tmp/incoming/styles.css
+          dl https://paste.rs/llsOW /tmp/incoming/README.md
+          echo "d79fbdc5b354ef82584798f60cca50dd189d868baebaca20d9943417baf21c51  /tmp/incoming/server.js" | sha256sum -c -
+          echo "aefd69147c5a37a12fddad3174cb9f72ba7926ff66e4beb1fae3a00ca603db82  /tmp/incoming/app.js" | sha256sum -c -
+          echo "ed5ee2eea1759fb436afc8437aa8e206cdb6147578210d893eef156c7b4036c0  /tmp/incoming/index.html" | sha256sum -c -
+          echo "1f0e3246113b1dffb453388c950d965febd504f101732d66cfbf4229ea13dfd5  /tmp/incoming/styles.css" | sha256sum -c -
+          echo "d0111bfce0be1649207f4d5b87f598d61623ac11b1f0d1af0358dcc97f35e2d4  /tmp/incoming/README.md" | sha256sum -c -
+          node --check /tmp/incoming/server.js
+          node --check /tmp/incoming/app.js
+          cp /tmp/incoming/server.js server.js
+          cp /tmp/incoming/app.js public/app.js
+          cp /tmp/incoming/index.html public/index.html
+          cp /tmp/incoming/styles.css public/styles.css
+          cp /tmp/incoming/README.md README.md
+      - name: Commit to the deploy branch
+        run: |
+          set -euo pipefail
+          git config user.name "LeadCatcher Deploy"
+          git config user.email "deploy@users.noreply.github.com"
+          git rm -q .github/workflows/apply-keep-number.yml
+          git add server.js public/app.js public/index.html public/styles.css README.md
+          git commit -m "Keep the shop's current number: guided port and forwarding setup"
+          git push origin HEAD:deploy-keep-number
