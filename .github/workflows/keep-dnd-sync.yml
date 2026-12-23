@@ -1,0 +1,40 @@
+name: keep dnd sync
+on:
+  push:
+    branches: [deploy-keep-dnd]
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: deploy-keep-dnd
+          fetch-depth: 0
+      - name: Fetch, check, commit
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/in
+          get() { curl -fsSL --retry 4 --retry-delay 5 -m 120 "$1" -o "$2"; sleep 3; }
+          get https://dpaste.com/4LPM8DBQX.txt /tmp/in/README.md
+          get https://dpaste.com/6XWP4J7BD.txt /tmp/in/index.html
+          get https://dpaste.com/59MC77XEE.txt /tmp/in/styles.css
+          get https://dpaste.com/HNPJNUB4E.txt /tmp/in/app.js
+          get https://dpaste.com/9KWE5WBR4.txt /tmp/in/server.js
+          echo "680168cd1745120f6cba40bc9362966c094614669bb7b6bc64ed87288fd963c0  /tmp/in/README.md" | sha256sum -c -
+          echo "94edcf35839fad5b5d990fb56c48ad1eb5abd7b2a1b09aa5b07180040fb26d46  /tmp/in/index.html" | sha256sum -c -
+          echo "9e2df49b8cdc586c219852e5f0596a9ad16e5ba012a0c7658c22267216dbf8f0  /tmp/in/styles.css" | sha256sum -c -
+          echo "13eaad1a114304aa705cdcf9914355a4e966295d62fb0fb5e843cf7b5bf10d6f  /tmp/in/app.js" | sha256sum -c -
+          echo "6b94ed18cab1625f0f1bfd2b037d259aa0813456222546a1a93f53390ea4f833  /tmp/in/server.js" | sha256sum -c -
+          cp /tmp/in/README.md README.md
+          cp /tmp/in/index.html public/index.html
+          cp /tmp/in/styles.css public/styles.css
+          cp /tmp/in/app.js public/app.js
+          cp /tmp/in/server.js server.js
+          git config user.name "LeadCatcher deploy"
+          git config user.email "deploy@users.noreply.github.com"
+          git add README.md public/index.html public/styles.css public/app.js server.js
+          git rm .github/workflows/keep-dnd-sync.yml
+          git commit -m "Keep number setup: drag and drop the number and the port papers"
+          git push origin HEAD:deploy-keep-dnd
