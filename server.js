@@ -49,6 +49,7 @@ const REMOTE_KEY = process.env.STORE_KEY || 'leadcatcher:db';
 const TWILIO_SID = process.env.TWILIO_ACCOUNT_SID || '';
 const TWILIO_TOKEN = process.env.TWILIO_AUTH_TOKEN || '';
 const TWILIO_API_BASE = (process.env.TWILIO_API_BASE || 'https://api.twilio.com').replace(/\/+$/, '');
+const TWILIO_NUMBERS_BASE = (process.env.TWILIO_NUMBERS_BASE || 'https://numbers.twilio.com').replace(/\/+$/, '');
 const AI_KEY = process.env.AI_API_KEY || '';
 const AI_BASE = (process.env.AI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
 const AI_MODEL = process.env.AI_MODEL || 'gpt-4o-mini';
@@ -101,7 +102,53 @@ function twilioError(result, fallback) {
   return cleanStr(msg || fallback, 220);
 }
 
+// Twilio Numbers API (portability check). Uses the same account login.
+async function twilioNumbersRequest(pathname) {
+  const res = await fetch(TWILIO_NUMBERS_BASE + pathname, {
+    method: 'GET',
+    headers: twilioHeaders(),
+    signal: AbortSignal.timeout(15000),
+  });
+  const text = await res.text();
+  let data = {};
+  try { data = JSON.parse(text) || {}; } catch (e) {}
+  return { ok: res.ok, status: res.status, data: data };
+}
+
+// Two phone strings are the same number (10 digits, with or without a leading 1).
+function samePhone(a, b) {
+  function ten(v) {
+    const d = digitsOnly(v);
+    const t = d.length === 11 && d[0] === '1' ? d.slice(1) : d;
+    return t.length === 10 ? t : '';
+  }
+  const x = ten(a);
+  return !!x && x === ten(b);
+}
+function validNanpNumber(raw) {
+  const d = digitsOnly(raw);
+  return d.length === 10 || (d.length === 11 && d[0] === '1');
+}
+// Ring-first must never call the LeadCatcher number itself, or a line that
+// forwards every call to LeadCatcher. That would make the call loop.
+function ringSetupError(shop) {
+  if (shop.ringFirst === false) return '';
+  if (shop.phone && shop.twilioNumber && samePhone(shop.phone, shop.twilioNumber)) {
+    return 'The shop phone cannot be the same as the LeadCatcher number. Use a different phone to ring first, or uncheck Ring the shop phone first.';
+  }
+  if (shop.forwardOn && shop.keepPlan === 'forward_all' && shop.phone && shop.existingNumber && samePhone(shop.phone, shop.existingNumber)) {
+    return 'This phone forwards all calls to LeadCatcher. Pick a different phone to ring first, or turn Ring the shop phone first off.';
+  }
+  return '';
+}
+// Put ring-first back the way it was before forwarding turned it off.
+function restoreRingFirst(shop) {
+  if (shop.ringFirstWasOn && !(shop.twilioNumber && shop.phone && samePhone(shop.phone, shop.twilioNumber))) shop.ringFirst = true;
+  shop.ringFirstWasOn = false;
+}
+
 const provisioningShops = new Set();
+const attachingShops = new Set();
 
 // Buy a Canadian number for a shop and point its Voice and SMS webhooks at
 // this app. The shop only needs a normal phone: the LeadCatcher number becomes
@@ -327,6 +374,31 @@ function normalizeDb(data) {
     shop.billingStart = /^\d{4}-\d{2}-\d{2}$/.test(shop.billingStart || '') ? shop.billingStart : (dateStr(shop.createdAt) || todayStr());
     shop.setupPaid = shop.setupPaid === true;
     shop.paidUntil = /^\d{4}-\d{2}-\d{2}$/.test(shop.paidUntil || '') ? shop.paidUntil : '';
+
+    // Keeping the shop's current public number (port it, or forward its calls).
+    shop.existingNumber = cleanStr(shop.existingNumber, 40);
+    shop.keepPlan = ['port', 'forward_all', 'forward_missed'].includes(shop.keepPlan) ? shop.keepPlan : '';
+    shop.keepCarrier = cleanStr(shop.keepCarrier, 40);
+    shop.keepServiceAddress = cleanStr(shop.keepServiceAddress, 200);
+    shop.portStage = ['collecting', 'submitted', 'waiting', 'rejected', 'done'].includes(shop.portStage) ? shop.portStage : '';
+    shop.portNote = cleanStr(shop.portNote, 600);
+    shop.forwardOn = shop.forwardOn === true;
+    shop.ringFirstWasOn = shop.ringFirstWasOn === true;
+    shop.keepUpdatedAt = cleanStr(shop.keepUpdatedAt, 40);
+    const pc = shop.portCheck && typeof shop.portCheck === 'object' ? shop.portCheck : null;
+    shop.portCheck = pc && typeof pc.portable === 'boolean' ? {
+      portable: pc.portable,
+      reason: cleanStr(pc.reason, 160),
+      pinRequired: pc.pinRequired === true,
+      alreadyInTwilio: pc.alreadyInTwilio === true,
+      checkedAt: cleanStr(pc.checkedAt, 40),
+    } : null;
+    if (shop.twilioNumber && shop.existingNumber && samePhone(shop.twilioNumber, shop.existingNumber)) {
+      shop.portStage = 'done';
+      if (!shop.keepPlan) shop.keepPlan = 'port';
+    } else if (shop.portStage === 'done') {
+      shop.portStage = shop.keepPlan === 'port' ? 'collecting' : '';
+    }
   }
   return d;
 }
@@ -500,6 +572,17 @@ function publicShop(shop) {
     billingStart: shop.billingStart || '',
     setupPaid: shop.setupPaid === true,
     paidUntil: shop.paidUntil || '',
+    existingNumber: shop.existingNumber || '',
+    keepPlan: shop.keepPlan || '',
+    keepCarrier: shop.keepCarrier || '',
+    keepServiceAddress: shop.keepServiceAddress || '',
+    portStage: shop.portStage || '',
+    portNote: shop.portNote || '',
+    portCheck: shop.portCheck || null,
+    forwardOn: shop.forwardOn === true,
+    keepUpdatedAt: shop.keepUpdatedAt || '',
+    oldNumberConnected: !!(shop.twilioNumber && shop.existingNumber && samePhone(shop.twilioNumber, shop.existingNumber)),
+    ringFirstBlocked: !!(shop.phone && shop.twilioNumber && samePhone(shop.phone, shop.twilioNumber)),
     phoneBridge: shop.phoneBridge === true,
     bridgeKey: shop.bridgeKey || '',
     bridgeLastSeen: shop.bridgeLastSeen || '',
@@ -586,6 +669,7 @@ function shopFromBody(body, base) {
     city: cleanStr(b.city, 80),
     phone: cleanStr(b.phone, 40),
     twilioNumber: b.twilioNumber !== undefined ? cleanStr(b.twilioNumber, 40) : (base.twilioNumber || ''),
+    existingNumber: b.existingNumber !== undefined ? cleanStr(b.existingNumber, 40) : (base.existingNumber || ''),
     alertNumber: cleanStr(b.alertNumber, 40),
     hours: cleanStr(b.hours, 160),
     services: cleanStr(b.services, 400),
@@ -1835,7 +1919,129 @@ async function handler(req, res) {
         createdAt: nowIso(),
       };
       const shop = shopFromBody(body, base);
+      const badRing = ringSetupError(shop);
+      if (badRing) return sendJson(res, 400, { error: badRing });
       db.shops.push(shop);
+      saveDb();
+      return sendJson(res, 200, { shop: publicShop(shop) });
+    }
+
+    // ---------------- Keep the shop's current number ----------------
+
+    // Ask Twilio if the shop's current number can move to LeadCatcher.
+    const keepCheckMatch = pathname.match(/^\/api\/shops\/([^/]+)\/keep\/check$/);
+    if (keepCheckMatch) {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+      const shop = getShop(decodeURIComponent(keepCheckMatch[1]));
+      if (!shop) return sendJson(res, 404, { error: 'Shop not found' });
+      if (!twilioConfigured()) return sendJson(res, 400, { error: 'Twilio is not connected yet. Add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN on Render first.' });
+      if (!validNanpNumber(shop.existingNumber || '')) return sendJson(res, 400, { error: 'Save the number customers call today first. Include the area code.' });
+      try {
+        const e164 = normalizePhone(shop.existingNumber);
+        const r = await twilioNumbersRequest('/v1/Porting/Portability/PhoneNumber/' + encodeURIComponent(e164));
+        const d = r.data || {};
+        const already = !r.ok && Number(d.code) === 22131;
+        if (!r.ok && !already) {
+          return sendJson(res, 400, { error: twilioError(r, 'Twilio could not check this number. Try again in a minute.') });
+        }
+        shop.portCheck = {
+          portable: already || d.portable === true,
+          reason: cleanStr(d.not_portable_reason || d.message || '', 160),
+          pinRequired: d.pin_and_account_number_required === true,
+          alreadyInTwilio: already,
+          checkedAt: nowIso(),
+        };
+        shop.keepUpdatedAt = nowIso();
+        saveDb();
+        return sendJson(res, 200, { ok: true, shop: publicShop(shop), check: shop.portCheck });
+      } catch (e) {
+        return sendJson(res, 400, { error: cleanStr(e.message || 'Twilio could not check this number', 220) });
+      }
+    }
+
+    // Save progress for the shop's old number: papers, port steps, forwarding.
+    const keepMatch = pathname.match(/^\/api\/shops\/([^/]+)\/keep$/);
+    if (keepMatch) {
+      if (method !== 'POST' && method !== 'PATCH') return sendJson(res, 405, { error: 'Method not allowed' });
+      const shop = getShop(decodeURIComponent(keepMatch[1]));
+      if (!shop) return sendJson(res, 404, { error: 'Shop not found' });
+      const body = parseJson(await readBody(req, 32 * 1024));
+      if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
+
+      // Validate everything first, then change the shop.
+      let newPlan = shop.keepPlan || '';
+      if (body.keepPlan !== undefined) {
+        newPlan = body.keepPlan === '' ? '' : String(body.keepPlan);
+        if (!['', 'port', 'forward_all', 'forward_missed'].includes(newPlan)) return sendJson(res, 400, { error: 'Unknown number option' });
+      }
+      if (body.portStage !== undefined && !['', 'collecting', 'submitted', 'waiting', 'rejected', 'done'].includes(String(body.portStage || ''))) {
+        return sendJson(res, 400, { error: 'Unknown transfer status' });
+      }
+      if (body.existingNumber !== undefined) {
+        const v = cleanStr(body.existingNumber, 40);
+        if (v && !validNanpNumber(v)) return sendJson(res, 400, { error: 'Enter the full phone number with the area code, for example (250) 555-0142.' });
+      }
+      if (body.forwardOn === true && !['forward_all', 'forward_missed'].includes(newPlan)) {
+        return sendJson(res, 400, { error: 'Pick Forward calls first.' });
+      }
+      if (body.ringFirst === true) {
+        if (!cleanStr(shop.phone || '', 40)) return sendJson(res, 400, { error: 'Add the shop phone that should ring first in Edit shop first.' });
+        if (shop.twilioNumber && samePhone(shop.phone, shop.twilioNumber)) return sendJson(res, 400, { error: 'The shop phone is the same as the LeadCatcher number. Add a different phone in Edit shop first, or keep Ring first off.' });
+        const nextForward = newPlan !== shop.keepPlan ? false : (body.forwardOn !== undefined ? body.forwardOn === true : shop.forwardOn === true);
+        if (newPlan === 'forward_all' && nextForward && shop.existingNumber && samePhone(shop.phone, shop.existingNumber)) {
+          return sendJson(res, 400, { error: 'This phone forwards all calls to LeadCatcher. A second phone is needed to ring first. Add one in Edit shop first.' });
+        }
+      }
+
+      const prevExisting = shop.existingNumber || '';
+      if (body.existingNumber !== undefined) {
+        const v = cleanStr(body.existingNumber, 40);
+        shop.existingNumber = v;
+        if (v !== prevExisting) {
+          shop.portCheck = null;
+          if (shop.portStage === 'done' && !(shop.twilioNumber && samePhone(shop.twilioNumber, v))) {
+            shop.portStage = shop.keepPlan === 'port' ? 'collecting' : '';
+          }
+        }
+      }
+      if (body.keepPlan !== undefined) {
+        if (newPlan !== shop.keepPlan) {
+          shop.keepPlan = newPlan;
+          shop.forwardOn = false;
+          restoreRingFirst(shop);
+        }
+        if (newPlan === 'port' && !shop.portStage) shop.portStage = 'collecting';
+      }
+      if (body.keepCarrier !== undefined) shop.keepCarrier = cleanStr(body.keepCarrier, 40);
+      if (body.keepServiceAddress !== undefined) shop.keepServiceAddress = cleanStr(body.keepServiceAddress, 200);
+      if (body.portNote !== undefined) shop.portNote = cleanStr(body.portNote, 600);
+      if (body.portStage !== undefined) shop.portStage = String(body.portStage || '');
+      if (body.forwardOn !== undefined) {
+        if (body.forwardOn === true) {
+          shop.forwardOn = true;
+          // Ring-first is wrong for forwarded missed calls: the shop phone
+          // already rang. It is also wrong when the ring-first phone is the
+          // same phone that forwards calls, because the call would loop.
+          const loopsBack = !!(shop.phone && shop.existingNumber && samePhone(shop.phone, shop.existingNumber));
+          const sameAsTwilio = !!(shop.phone && shop.twilioNumber && samePhone(shop.phone, shop.twilioNumber));
+          if (shop.keepPlan === 'forward_missed' || loopsBack || sameAsTwilio) {
+            if (shop.ringFirst !== false) { shop.ringFirst = false; shop.ringFirstWasOn = true; }
+          }
+        } else {
+          shop.forwardOn = false;
+          restoreRingFirst(shop);
+        }
+      }
+      if (body.ringFirst !== undefined) {
+        shop.ringFirst = body.ringFirst === true;
+        shop.ringFirstWasOn = false;
+      }
+      if (shop.twilioNumber && shop.existingNumber && samePhone(shop.twilioNumber, shop.existingNumber)) {
+        shop.portStage = 'done';
+        if (!shop.keepPlan) shop.keepPlan = 'port';
+      }
+      shop.keepUpdatedAt = nowIso();
+      shop.updatedAt = nowIso();
       saveDb();
       return sendJson(res, 200, { shop: publicShop(shop) });
     }
@@ -1856,6 +2062,7 @@ async function handler(req, res) {
         shop.twilioNumber = bought.number;
         shop.twilioNumberSid = bought.sid;
         shop.phoneBridge = false;
+        if (shop.phone && samePhone(shop.phone, shop.twilioNumber)) shop.ringFirst = false;
         shop.updatedAt = nowIso();
         saveDb();
         statusCache = { at: 0, data: null };
@@ -1864,6 +2071,59 @@ async function handler(req, res) {
         return sendJson(res, 400, { error: cleanStr(e.message || 'Could not get a number from Twilio', 220) });
       } finally {
         provisioningShops.delete(shop.id);
+      }
+    }
+
+    // Connect the shop's own number after Twilio finishes the port (move).
+    // Finds the number on the Twilio account, points its webhooks here, and
+    // makes it the shop's LeadCatcher number. One click for the operator.
+    const attachMatch = pathname.match(/^\/api\/shops\/([^/]+)\/number\/attach$/);
+    if (attachMatch) {
+      if (method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+      const shop = getShop(decodeURIComponent(attachMatch[1]));
+      if (!shop) return sendJson(res, 404, { error: 'Shop not found' });
+      if (!twilioConfigured()) return sendJson(res, 400, { error: 'Twilio is not connected yet. Add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN on Render first.' });
+      if (!validNanpNumber(shop.existingNumber || '')) return sendJson(res, 400, { error: 'Save the number customers call today first. Include the area code.' });
+      const e164 = normalizePhone(shop.existingNumber);
+      const other = db.shops.find((s) => s.id !== shop.id && s.twilioNumber && samePhone(s.twilioNumber, e164));
+      if (other) return sendJson(res, 400, { error: 'That number is already connected to ' + other.name + '.' });
+      if (attachingShops.has(shop.id)) return sendJson(res, 409, { error: 'Already connecting this number. Wait a few seconds.' });
+      attachingShops.add(shop.id);
+      try {
+        const list = await twilioRequest('GET', '/IncomingPhoneNumbers.json?PhoneNumber=' + encodeURIComponent(e164));
+        if (!list.ok) throw new Error(twilioError(list, 'Twilio could not look up the number'));
+        const found = Array.isArray(list.data.incoming_phone_numbers) ? list.data.incoming_phone_numbers : [];
+        const match = found.find((n) => n && n.phone_number && samePhone(n.phone_number, e164));
+        if (!match) throw new Error('Twilio does not have ' + shop.existingNumber + ' yet. Wait until the move is finished, then try again.');
+        const enc = encodeURIComponent(shop.id);
+        const base = BASE_URL || baseUrlFor(req);
+        const upd = await twilioRequest('POST', '/IncomingPhoneNumbers/' + encodeURIComponent(match.sid) + '.json', {
+          VoiceUrl: base + '/t/' + enc + '/voice',
+          VoiceMethod: 'POST',
+          SmsUrl: base + '/t/' + enc + '/sms',
+          SmsMethod: 'POST',
+        });
+        if (!upd.ok) throw new Error(twilioError(upd, 'Twilio could not connect the number'));
+        const prev = shop.twilioNumber && !samePhone(shop.twilioNumber, e164) ? shop.twilioNumber : '';
+        shop.twilioNumber = cleanStr(upd.data.phone_number || match.phone_number || e164, 24);
+        shop.twilioNumberSid = cleanStr(upd.data.sid || match.sid || '', 60);
+        shop.phoneBridge = false;
+        shop.keepPlan = 'port';
+        shop.portStage = 'done';
+        shop.forwardOn = false;
+        shop.ringFirstWasOn = false;
+        // The old phone line stops working after the move. Ring the shop
+        // phone only when it is a different number.
+        shop.ringFirst = !!(shop.phone && !samePhone(shop.phone, shop.twilioNumber));
+        shop.keepUpdatedAt = nowIso();
+        shop.updatedAt = nowIso();
+        saveDb();
+        statusCache = { at: 0, data: null };
+        return sendJson(res, 200, { ok: true, shop: publicShop(shop), number: shop.twilioNumber, replacedNumber: prev });
+      } catch (e) {
+        return sendJson(res, 400, { error: cleanStr(e.message || 'Could not connect the number', 240) });
+      } finally {
+        attachingShops.delete(shop.id);
       }
     }
 
@@ -2073,8 +2333,17 @@ async function handler(req, res) {
         const body = parseJson(await readBody(req, 64 * 1024));
         if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
         if (!cleanStr(body.name, 100)) return sendJson(res, 400, { error: 'Shop name is required' });
-        Object.assign(shop, shopFromBody(body, shop));
-        if (!shop.bridgeKey) shop.bridgeKey = newBridgeKey();
+        const next = shopFromBody(body, shop);
+        if (!next.bridgeKey) next.bridgeKey = newBridgeKey();
+        if (next.existingNumber !== shop.existingNumber) {
+          next.portCheck = null;
+          if (next.portStage === 'done' && !(next.twilioNumber && next.existingNumber && samePhone(next.twilioNumber, next.existingNumber))) {
+            next.portStage = next.keepPlan === 'port' ? 'collecting' : '';
+          }
+        }
+        const badRing = ringSetupError(next);
+        if (badRing) return sendJson(res, 400, { error: badRing });
+        Object.assign(shop, next);
         saveDb();
         return sendJson(res, 200, { shop: publicShop(shop) });
       }

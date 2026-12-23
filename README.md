@@ -25,7 +25,7 @@ Open `http://localhost:3000`.
 - **Leads tab:** every lead and conversation.
 - **Live demo tab:** the phone service demo (missed-call text back and AI voice pickup) and the website chat add-on demo. Use it on sales calls. The public phone demo is also at `/phone`.
 - **Sales leads tab:** the 39 HVAC shops from `prospects.csv` (plus any you add), ranked by fit score with the best fit on top. Each lead shows the contact name, phone, city, website, and fit notes. Click a lead to see and edit its details and copy a call script made for that lead.
-- **Shops tab:** add each HVAC company with its full profile: owner name, email, address, notes, phone numbers, hours, services, add-ons, setup fee, monthly fee, and billing start date. Tick the add-ons this shop gets.
+- **Shops tab:** add each HVAC company with its full profile: owner name, email, address, notes, phone numbers, hours, services, add-ons, setup fee, monthly fee, and billing start date. Tick the add-ons this shop gets. Each shop also has **Use existing number**: a guided way to keep the number customers already call (forward missed calls, forward all calls, or move the number to LeadCatcher).
 - **Billing tab:** the recurring bill overview: monthly recurring total, setup fees due, each shop's bill (plan fee plus its add-ons), next bill date, overdue status, and payment history. Click **Record payment** to log a payment and move the next bill date one month forward. The add-ons you sell are created here and assigned to shops one by one.
 - **Install tab:** setup status, each shop's LeadCatcher number (or the **Get LeadCatcher number** button), and the website chat snippet when the add-on is on.
 - **Control app (`/control`):** a phone-friendly dashboard. The **Testing** tab can test text back, AI voice pickup, and the chat add-on against the demo shop with no Twilio number needed.
@@ -96,13 +96,31 @@ Setup:
 2. In the dashboard, add the shop in **Shops** with its real phone number, then click **Get LeadCatcher number**.
 3. The app searches Twilio for a Canadian local number with SMS and voice, using the shop's area code first and falling back to any Canadian number. It buys it and sets the Voice webhook to `https://YOUR-APP/t/{shopId}/voice` and the SMS webhook to `https://YOUR-APP/t/{shopId}/sms`.
 4. The number shows on the shop card. The shop does nothing: no app, no signup, no settings. Any phone works (iPhone, Android, or landline).
-5. To keep the shop's old public number, port it to Twilio from your Twilio account, or forward its missed and busy calls to the LeadCatcher number. For forwarded calls, uncheck **Ring the shop phone first** for that shop so the assistant catches the forwarded call at once.
+5. To keep the shop's current public number, click **Use existing number** on the shop card. The app guides you through three ways (see below).
 
 Caller flow with **Ring the shop phone first** on (default): the caller dials the LeadCatcher number -> Twilio rings the shop's real phone for about 20 seconds (a 15-second timeout plus Twilio's buffer) -> if the shop answers, the call ends normally and no text or lead is made -> if nobody answers, the caller gets the text back and (with AI voice pickup on) the assistant answers by voice, collects the problem, name, and address, says goodbye, hangs up, saves the lead, and texts the owner an alert. With AI voice pickup off, the caller hears a short spoken message that a text was sent, the lead is saved, and the customer's text reply starts the assistant conversation. If the shop's carrier voicemail answers before the timeout, Twilio counts the call as answered and no text back goes out; use a shorter timeout or turn off carrier voicemail for the shop.
 
 Caller flow with **Ring the shop phone first** off: every call is answered right away by the assistant (or the short message when voice pickup is off) and the caller gets the text back at once.
 
 Texts to the LeadCatcher number go to the assistant (or guided questions). STOP and START opt-out rules apply. When the lead is complete, the owner gets a text alert if **Owner alert phone** is set; otherwise the alert stays in the dashboard transcript.
+
+### Keep the shop's current number (Use existing number)
+
+Open **Shops**, find the shop, and click **Use existing number**. Type the number customers call today, then pick one of three ways. The shop installs nothing. The app shows the steps and saves the status on the shop card.
+
+1. **Forward only missed calls (best for most shops, same day).** The shop keeps its phone and its number. The shop phone rings as it does now. If the shop is busy or does not answer, the carrier forwards the call to a LeadCatcher number. When you mark forwarding as on, the app turns **Ring the shop phone first** off for that shop so the AI answers the forwarded call at once. Pick the phone company in the guide to see the dial codes (Rogers, Fido, TELUS, Koodo, Freedom Mobile) or the menu steps (Bell, Virgin Plus, Vidéotron, SaskTel, home phone lines, office systems). Turn carrier voicemail off, or make the phone ring longer, if voicemail answers before forwarding. Rogers and Fido cell phones do not forward missed calls while voicemail is on.
+2. **Forward all calls (same day).** Every call on the old number goes to a LeadCatcher number. If the shop has a second phone, LeadCatcher rings it first, like a normal LeadCatcher number. If the saved shop phone is the same phone that forwards calls, the app turns **Ring the shop phone first** off (calling it would loop) and the AI answers every call. The guide shows the dial codes and carrier steps.
+3. **Move the number to LeadCatcher (port, 5–15 days).** This is the only way to keep calls and texts on the same number. The guide has four steps:
+   - **Get the shop's papers:** the newest phone bill or a Customer Service Record, a signed Canadian Letter of Authorization, and the phone company and service address. The carrier account number and PIN go to Twilio directly and are never saved in the dashboard. The app can ask Twilio if the number can move. It usually takes 5–15 days, and up to 4 weeks if the old carrier rejects the request.
+   - **Send the move request:** start the port-in in Twilio Console (**Communications → Numbers & senders → Port and host**) with the bill and the signed form, then mark it sent.
+   - **Switch day:** the old carrier sends the shop a text. The shop must reply to approve within 90 minutes. Keep the old phone service on until the move is done.
+   - **Connect the number:** after Twilio finishes the move, click **Connect <number> to LeadCatcher**. The app finds the number on your Twilio account, points its Voice and SMS webhooks at this shop, and makes it the shop's number. The old phone line stops working after the move, so the shop needs a second phone to ring first. If the saved shop phone is the moved number or empty, the app keeps **Ring the shop phone first** off and the AI answers every call. Add the moved number to your Twilio A2P campaign so texts work. If the shop had a temporary LeadCatcher number, release it in Twilio after the move.
+
+Notes:
+
+- Forwarding moves calls only. Texts sent to the old number stay on the old phone, and a text back comes from the LeadCatcher number. Move the number to LeadCatcher if the shop needs texts on the same number.
+- Carrier forwarding can cost extra or need an add-on. Ask the shop to check its plan.
+- The app blocks or turns off **Ring the shop phone first** when it would call the LeadCatcher number itself or a phone that forwards every call to LeadCatcher. That stops call loops.
 
 Before you rely on shop texts, open Twilio Console > **Trust Hub** > **Registrations** > **Canadian A2P 10DLC** and finish the registration for your business. Twilio says Canadian local numbers need this approval to send business texts, and Canadian carriers filter business texts on local numbers. Twilio recommends verified toll-free numbers or short codes for the best delivery in Canada.
 

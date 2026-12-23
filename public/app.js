@@ -13,6 +13,29 @@
   var salesName = '';
   try { salesName = localStorage.getItem('lc_sales_name') || ''; } catch (e) {}
   var PROSPECT_STATUSES = ['Not called', 'No answer', 'Callback', 'Demo booked', 'Emailed', 'YES', 'No', 'Do not call'];
+  var keepShopId = null;
+  var attachNote = null;
+  var CARRIERS = [
+    { id: 'rogers', name: 'Rogers (cell)' },
+    { id: 'fido', name: 'Fido (cell)' },
+    { id: 'bell', name: 'Bell (cell)' },
+    { id: 'telus', name: 'TELUS (cell)' },
+    { id: 'koodo', name: 'Koodo (cell)' },
+    { id: 'virgin', name: 'Virgin Plus (cell)' },
+    { id: 'freedom', name: 'Freedom Mobile (cell)' },
+    { id: 'videotron', name: 'Vidéotron (cell)' },
+    { id: 'sasktel', name: 'SaskTel (cell)' },
+    { id: 'home', name: 'Home phone line' },
+    { id: 'office', name: 'Office phone system or VoIP' },
+    { id: 'other', name: 'Other or not sure' }
+  ];
+  var KEEP_OPTIONS = [
+    { id: 'forward_missed', title: 'Forward only missed calls', tag: 'Best for most shops · same day', desc: 'Keep the phone and the number as they are. The shop phone rings as it does now. If the shop is busy or does not answer, the call goes to LeadCatcher. The AI answers and texts the caller. Texts sent to the old number stay on the old phone.' },
+    { id: 'forward_all', title: 'Forward all calls', tag: 'Same day · when the phone cannot forward only missed calls', desc: 'Send every call on the old number to a LeadCatcher number. If the shop has a second phone, LeadCatcher can ring it first. If the old phone is the only phone, the AI answers every call. Texts sent to the old number stay on the old phone.' },
+    { id: 'port', title: 'Move the number to LeadCatcher', tag: 'Best for calls and texts on the same number · 5–15 days', desc: 'The old number moves to Twilio. Existing customers keep calling and texting the same number. Calls ring the shop phone first. The old phone line stops working after the move, so the shop needs a second phone to ring. Missed calls get a text back and AI voice pickup.' }
+  ];
+  var TWILIO_PORT_URL = 'https://console.twilio.com/us1/develop/phone-numbers/port-host';
+  var LOA_URL = 'https://twilio.com/content/dam/twilio-com/global/en/guidelines/CanadianLOA.pdf';
 
   var TPL_TEXTBACK = "Hi, this is {shop}. Sorry we missed your call! Reply here and we'll help you get booked in. Reply STOP to opt out.";
   var TPL_VOICE_GREETING = 'Hi, this is {shop}. Sorry we missed your call! I can take your details and have the team call you back. How can I help?';
@@ -117,6 +140,7 @@
     renderProspects();
     renderBilling();
     renderAddons();
+    if (keepShopId) renderKeep();
   }
 
   function renderStats() {
@@ -248,7 +272,7 @@
     $('shopId').value = '';
     $('shopFormTitle').textContent = 'Add a shop';
     $('shopCancel').hidden = true;
-    ['fName', 'fOwner', 'fEmail', 'fAddress', 'fCity', 'fPhone', 'fAlert', 'fHours', 'fServices', 'fNotes'].forEach(function (id) { $(id).value = ''; });
+    ['fName', 'fOwner', 'fEmail', 'fAddress', 'fCity', 'fPhone', 'fExistingNumber', 'fAlert', 'fHours', 'fServices', 'fNotes'].forEach(function (id) { $(id).value = ''; });
     $('fTextBack').value = TPL_TEXTBACK;
     $('fVoiceGreeting').value = TPL_VOICE_GREETING;
     $('fVoicePickup').checked = true;
@@ -274,6 +298,7 @@
     $('fAddress').value = s.address || '';
     $('fCity').value = s.city || '';
     $('fPhone').value = s.phone || '';
+    $('fExistingNumber').value = s.existingNumber || '';
     $('fAlert').value = s.alertNumber || '';
     $('fHours').value = s.hours || '';
     $('fServices').value = s.services || '';
@@ -293,6 +318,18 @@
     $('shopForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
+  function oldNumberStatus(s) {
+    if (!s.existingNumber || s.oldNumberConnected) return '';
+    if (s.keepPlan === 'port') {
+      if (s.portStage === 'submitted' || s.portStage === 'waiting') return 'Move to LeadCatcher sent: waiting for the switch';
+      if (s.portStage === 'rejected') return 'Move rejected by the old carrier: fix and send again';
+      return 'Move to LeadCatcher: papers not sent yet';
+    }
+    if (s.keepPlan === 'forward_all') return s.forwardOn ? 'Forwarding all calls: on' : 'Forward all calls: not turned on yet';
+    if (s.keepPlan === 'forward_missed') return s.forwardOn ? 'Forwarding missed calls: on' : 'Forward missed calls: not turned on yet';
+    return 'Not set up yet: click Use existing number';
+  }
+
   function renderShopList() {
     var box = $('shopList');
     if (!state.shops.length) {
@@ -301,9 +338,16 @@
     }
     box.innerHTML = state.shops.map(function (s) {
       var canBuy = !!(state.config && state.config.twilio);
+      var same = !!s.oldNumberConnected;
+      var ringLine = s.ringFirst !== false
+        ? 'Rings ' + esc(s.phone || 'the shop phone') + ' first, then AI + text back'
+        : (s.ringFirstBlocked || !s.phone ? 'AI answers every call: the saved shop phone is the same number, or missing' : 'Answers calls with AI + text back');
       var numberBlock = s.twilioNumber
-        ? '<div class="shop-number"><span class="muted small">LeadCatcher number</span><strong>' + esc(s.twilioNumber) + '</strong><span class="muted small">' + (s.ringFirst !== false ? 'Rings ' + esc(s.phone || 'the shop phone') + ' first, then AI + text back' : 'Answers calls with AI + text back') + '</span></div>'
+        ? '<div class="shop-number"><span class="muted small">' + (same ? 'LeadCatcher number · the shop\'s old number' : 'LeadCatcher number') + '</span><strong>' + esc(s.twilioNumber) + '</strong><span class="muted small">' + ringLine + '</span></div>'
         : '<div class="shop-number none"><span class="muted small">LeadCatcher number</span><strong>Not set</strong></div>';
+      var oldBlock = s.existingNumber
+        ? '<div class="shop-old"><span class="muted small">Number customers call today</span><strong>' + esc(s.existingNumber) + '</strong><span class="muted small">' + esc(same ? 'Moved to LeadCatcher' : oldNumberStatus(s)) + '</span></div>'
+        : '';
       var addonNames = shopAddonList(s).map(function (a) { return a.name; });
       var ownerLine = [s.ownerName, s.email].filter(Boolean).join(' · ');
       var billLine = s.demo ? '' : 'Bill: ' + esc(money(shopMonthly(s))) + '/mo (' + esc(money(s.monthlyFee)) + ' plan' + (addonNames.length ? ' + ' + esc(addonNames.join(', ')) : '') + ')';
@@ -317,10 +361,12 @@
           (billLine ? '<br>' + billLine : '') +
         '</div>' +
         numberBlock +
+        oldBlock +
         '<div class="shop-actions">' +
+          (s.demo ? '' : '<button class="btn ' + (s.twilioNumber ? 'ghost ' : '') + 'small" type="button" data-action="keep" data-id="' + esc(s.id) + '">Use existing number</button>') +
           (s.twilioNumber
             ? '<button class="btn ghost small" type="button" data-action="copynumber" data-id="' + esc(s.id) + '">Copy number</button>'
-            : '<button class="btn small" type="button" data-action="number" data-id="' + esc(s.id) + '"' + (canBuy ? '' : ' disabled title="Connect Twilio first: add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN on Render."') + '>Get LeadCatcher number</button>') +
+            : '<button class="btn ' + (s.demo ? '' : 'ghost ') + 'small" type="button" data-action="number" data-id="' + esc(s.id) + '"' + (canBuy ? '' : ' disabled title="Connect Twilio first: add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN on Render."') + '>Get LeadCatcher number</button>') +
           '<button class="btn ' + (s.twilioNumber ? '' : 'ghost ') + 'small" type="button" data-action="demo" data-id="' + esc(s.id) + '">' + (s.webchatAddon ? 'Show chat demo' : 'Show phone demo') + '</button>' +
           '<button class="btn ghost small" type="button" data-action="edit" data-id="' + esc(s.id) + '">Edit</button>' +
           (s.webchatAddon ? '<button class="btn ghost small" type="button" data-action="copy" data-id="' + esc(s.id) + '">Copy chat add-on code</button>' : '') +
@@ -347,6 +393,272 @@
       ta.select();
       try { document.execCommand('copy'); resolve(); } catch (err) { reject(err); } finally { document.body.removeChild(ta); }
     });
+  }
+
+  // ---------------------------------------------------------- keep existing number
+
+  function rawDigits(v) { return String(v || '').replace(/\D/g, ''); }
+  function tenDigits(v) {
+    var d = rawDigits(v);
+    if (d.length === 11 && d.charAt(0) === '1') d = d.slice(1);
+    return d.length === 10 ? d : '';
+  }
+  function validNanp(v) {
+    var d = rawDigits(v);
+    return d.length === 10 || (d.length === 11 && d.charAt(0) === '1');
+  }
+  function sameNumber(a, b) {
+    var x = tenDigits(a);
+    return !!x && x === tenDigits(b);
+  }
+  function carrierName(id) {
+    for (var i = 0; i < CARRIERS.length; i++) if (CARRIERS[i].id === id) return CARRIERS[i].name;
+    return '';
+  }
+  function carrierOptions(selected) {
+    return '<option value="">Choose the phone company...</option>' + CARRIERS.map(function (c) {
+      return '<option value="' + esc(c.id) + '"' + (c.id === selected ? ' selected' : '') + '>' + esc(c.name) + '</option>';
+    }).join('');
+  }
+  function codeRow(code) {
+    return '<div class="copy-row"><code>' + esc(code) + '</code><button class="btn ghost small" type="button" data-copy="' + esc(code) + '">Copy</button></div>';
+  }
+
+  // Steps to forward calls from the old number to the shop's LeadCatcher number.
+  function forwardStepsHtml(s, mode, carrier) {
+    var n = tenDigits(s.twilioNumber);
+    if (!n) return '<p class="muted small">Get a LeadCatcher number first.</p>';
+    if (!carrier) return '<p class="muted small">Choose the phone company above to see the steps.</p>';
+    var who = carrierName(carrier).replace(/ \(cell\)$/, '');
+    var h = '';
+    function note(text) { h += '<p class="muted small">' + text + '</p>'; }
+    if (mode === 'forward_all') {
+      var on = '', off = '';
+      if (['rogers', 'fido', 'freedom', 'telus', 'koodo'].indexOf(carrier) >= 0) {
+        on = '*21*' + n + '#';
+        off = carrier === 'rogers' || carrier === 'fido' ? '##21#' : '#21#';
+      }
+      if (on) {
+        h += '<p class="small"><strong>On the shop\'s phone, dial this and press Call:</strong></p>' + codeRow(on);
+        h += '<p class="small">To turn it off later, dial:</p>' + codeRow(off);
+        note('If the code does not work, use the phone\'s call settings or call ' + esc(who) + '.');
+      } else if (carrier === 'home') {
+        h += '<p class="small"><strong>On the shop\'s home phone:</strong> dial <code>*72</code>. When you hear the tone, dial the LeadCatcher number above and wait for the confirmation. Then hang up. To turn it off later, dial <code>*73</code>.</p>';
+        note('If <code>*72</code> does not work, call the home phone provider and ask them to forward all calls to the LeadCatcher number.');
+      } else if (carrier === 'office') {
+        h += '<p class="small">In the office phone system\'s call forwarding settings, send all calls to here. If you do not manage the phone system, ask the shop\'s phone provider to set it.</p>';
+      } else if (['bell', 'virgin', 'videotron', 'sasktel'].indexOf(carrier) >= 0) {
+        h += '<p class="small"><strong>On the shop\'s phone:</strong> open <em>Call settings → Call forwarding</em> and turn on forwarding of all calls to here. On an iPhone: <em>Settings → Phone → Call Forwarding</em>. Or call ' + esc(who) + ' and ask them to forward all calls to the LeadCatcher number.</p>';
+      } else {
+        h += '<p class="small"><strong>On the shop\'s phone:</strong> open <em>Call settings → Call forwarding</em> and forward all calls to here. On an iPhone: <em>Settings → Phone → Call Forwarding</em>. If you cannot find it, call the carrier and ask them to forward all calls to the LeadCatcher number.</p>';
+      }
+      if (['rogers', 'fido', 'freedom', 'telus', 'koodo'].indexOf(carrier) >= 0) {
+        note('On an iPhone you can also use <em>Settings → Phone → Call Forwarding</em> and enter the LeadCatcher number. It forwards all calls.');
+      }
+      h += '<ul class="small keep-list muted">' +
+        '<li>Forwarding moves calls only. Texts sent to the old number stay on the old phone.</li>' +
+        '<li>Forwarded calls can cost extra on the shop\'s phone plan. Some plans need a call forwarding add-on.</li>' +
+        '<li>Test it from another phone after you turn it on.</li>' +
+      '</ul>';
+      return h;
+    }
+    // Forward only missed or busy calls (cell phones).
+    var rows = [];
+    if (carrier === 'rogers' || carrier === 'fido') {
+      rows = [
+        ['When nobody answers', '*61*' + n + '#', '##61#'],
+        ['When the line is busy', '*67*' + n + '#', '##67#'],
+        ['When the phone is off or has no signal', '*62*' + n + '#', '##62#']
+      ];
+    } else if (carrier === 'telus' || carrier === 'koodo' || carrier === 'freedom') {
+      rows = [
+        ['When nobody answers', '*61*' + n + '#', '#61#'],
+        ['When the line is busy', '*67*' + n + '#', '#67#'],
+        ['When the phone is off or has no signal', '*62*' + n + '#', '#62#']
+      ];
+    }
+    if (rows.length) {
+      h += '<p class="small"><strong>On the shop\'s phone, dial each code and press Call:</strong></p>';
+      h += rows.map(function (r) {
+        return '<div class="keep-code"><div class="small strong">' + esc(r[0]) + '</div>' + codeRow(r[1]) + '<div class="muted small">Turn off: <code>' + esc(r[2]) + '</code></div></div>';
+      }).join('');
+      if (carrier === 'rogers' || carrier === 'fido') {
+        h += '<p class="muted small">' + esc(who) + ' cell phones do not forward missed calls while voicemail is on. Turn voicemail off, or ask the carrier to turn it off.</p>';
+      }
+      if (carrier === 'koodo') note('Koodo may need its Call Forwarding add-on first. Prepaid plans may not support it.');
+      if (carrier === 'telus') note('Call forwarding must be on the plan. TELUS prepaid does not have it.');
+      if (carrier === 'freedom') note('Freedom Mobile forwards only to Canadian numbers.');
+    } else if (carrier === 'office') {
+      h += '<p class="small">Ask the shop\'s phone system provider to forward calls when busy or unanswered to the LeadCatcher number above.</p>';
+    } else if (carrier === 'home') {
+      h += '<p class="small">Call the home phone provider and ask them to turn on <strong>call forward busy</strong> and <strong>call forward no answer</strong> to the LeadCatcher number. Do not use <code>*72</code>: that forwards all calls.</p>';
+    } else {
+      h += '<p class="small"><strong>On the shop\'s phone:</strong> open <em>Call settings → Call forwarding</em> and turn on forwarding for <strong>busy</strong> calls and for <strong>no answer</strong> calls. Set both to the LeadCatcher number above. If the phone has no such menu, call ' + esc(who) + ' and ask for those two features.</p>';
+    }
+    note('An iPhone only has one switch: <em>Settings → Phone → Call Forwarding</em> forwards all calls. For busy or missed calls only, call the carrier, or pick Forward all calls instead.');
+    h += '<ul class="small keep-list muted">' +
+      '<li>Carrier voicemail often answers before a missed call can forward. Turn carrier voicemail off, or ask the carrier to make the phone ring longer first. If that is not possible, pick Forward all calls.</li>' +
+      '<li>Carrier forwarding can cost extra or need an add-on. Ask the shop to check its plan.</li>' +
+      '<li>Texts sent to the old number stay on the old phone. When the shop texts a caller back, the text comes from the LeadCatcher number.</li>' +
+    '</ul>';
+    return h;
+  }
+
+  function keepPortHtml(s, c) {
+    var n = s.existingNumber || '';
+    var stage = s.portStage || '';
+    var check = s.portCheck;
+    var ringBlocked = !s.phone || sameNumber(s.phone, n);
+    var h = '';
+    if (s.oldNumberConnected) {
+      h += '<div class="keep-result ok"><strong>Done: ' + esc(n) + ' runs through LeadCatcher.</strong>' +
+        '<p>' + (s.ringFirst !== false
+          ? 'Calls to this number ring ' + esc(s.phone) + ' first. If nobody answers, the caller gets a text back and the AI voice pickup.'
+          : (s.ringFirstBlocked || !s.phone
+            ? 'The saved shop phone is this same number, or it is missing. The old line stops working after a move, so the AI answers every call. To let the shop answer live, add a different phone in <strong>Edit shop</strong>, then turn Ring first on.'
+            : 'The AI answers every call and texts the caller back.')) +
+        '</p><p class="muted small">To test: call ' + esc(n) + ' from another phone. Let it ring.</p>';
+      if (attachNote && attachNote.shopId === s.id && attachNote.replaced) {
+        h += '<p class="muted small">The old LeadCatcher number ' + esc(attachNote.replaced) + ' is still on your Twilio account. Release it in Twilio if you do not need it.</p>';
+      }
+      h += '<p class="muted small">Add this number to your Twilio A2P campaign so texts work.</p></div>';
+      return h;
+    }
+    if (ringBlocked) {
+      h += '<div class="keep-result warn"><strong>Before the switch day, the shop needs a second phone.</strong> The old phone line stops working after the number moves to Twilio. The saved shop phone is the same number as the old number, or it is empty. Add a different phone in <strong>Edit shop</strong> if the shop should answer calls live. Without one, the AI answers every call and sends the lead to the shop.</div>';
+    }
+    h += '<ol class="keep-steps">';
+    h += '<li class="keep-step' + (stage === 'collecting' || stage === '' ? ' active' : ' done') + '">' +
+      '<div class="keep-step-title">1. Get the shop\'s papers</div>' +
+      '<p class="small">Ask the owner for:</p><ul class="small keep-list">' +
+        '<li>The phone company that has the number now.</li>' +
+        '<li>The newest phone bill, or a Customer Service Record from the carrier.</li>' +
+        '<li>A signed Letter of Authorization. <a href="' + LOA_URL + '" target="_blank" rel="noopener">Canadian LOA form (PDF)</a>.</li>' +
+        '<li>The account number and account PIN, if the carrier asks for them. The owner gives these to Twilio directly. Do not save the PIN here.</li>' +
+      '</ul>' +
+      '<div class="form-grid keep-form">' +
+        '<label>Phone company<select id="keepCarrier" class="select">' + carrierOptions(s.keepCarrier || '') + '</select></label>' +
+        '<label>Service address on the phone bill<input id="keepAddress" maxlength="200" value="' + esc(s.keepServiceAddress || s.address || '') + '" placeholder="123 Main St, Courtenay, BC"></label>' +
+      '</div>' +
+      '<p class="muted small">The owner name and address must match the phone bill exactly. A PO box will not work.</p>' +
+      '<div class="row">' +
+        '<button class="btn ghost small" type="button" data-keep-save-port>Save papers info</button>' +
+        (c.twilio ? '<button class="btn ghost small" type="button" data-keep-check>' + (check ? 'Check again' : 'Check if it can move') + '</button>' : '') +
+      '</div>';
+    if (check) {
+      if (check.portable) {
+        h += '<div class="keep-result ok"><strong>Yes, this number can move to LeadCatcher.</strong>' +
+          (check.alreadyInTwilio ? ' Twilio already has this number on your account. Go to step 4.' : (check.pinRequired ? ' The carrier may ask for the account number and PIN.' : '')) + '</div>';
+      } else {
+        h += '<div class="keep-result bad"><strong>Twilio says this number cannot move.</strong>' + (check.reason ? ' Reason: ' + esc(check.reason) + '.' : '') + ' Pick Forward calls above instead.</div>';
+      }
+    } else if (!c.twilio) {
+      h += '<p class="muted small">Connect Twilio first to check and move the number. You can still get the papers ready.</p>';
+    }
+    h += '</li>';
+    var sent = stage === 'submitted' || stage === 'waiting';
+    var rejected = stage === 'rejected';
+    h += '<li class="keep-step' + (stage === 'collecting' ? ' active' : (sent || rejected ? ' done' : '')) + '">' +
+      '<div class="keep-step-title">2. Send the move request to Twilio</div>' +
+      '<p class="small">Open <a href="' + TWILIO_PORT_URL + '" target="_blank" rel="noopener">Twilio Console → Port and host</a> (menu: <strong>Communications → Numbers &amp; senders → Port and host</strong>). Start a port-in for <strong>' + esc(n) + '</strong> and upload the bill and the signed Letter of Authorization.</p>' +
+      '<p class="muted small">Twilio usually takes 5–15 days. It can take up to 4 weeks if the old carrier rejects the request. Keep the old phone service on until the move is done. Do not cancel it.</p>';
+    if (sent) h += '<span class="badge info">Request sent to Twilio</span>';
+    else if (rejected) h += '<button class="btn small" type="button" data-keep-port-stage="submitted">I sent the request again</button>';
+    else h += '<button class="btn small" type="button" data-keep-port-stage="submitted">I sent the request to Twilio</button>';
+    h += '</li>';
+    h += '<li class="keep-step' + (sent || rejected ? ' active' : '') + '">' +
+      '<div class="keep-step-title">3. On the switch day, the shop approves the move</div>' +
+      '<p class="small">The old carrier sends the shop a text message. The shop must reply to approve the move within <strong>90 minutes</strong>. If it does not, the carrier rejects the request. Tell the owner to watch for that text.</p>';
+    if (rejected) {
+      h += '<div class="keep-result bad"><strong>The old carrier rejected the request.</strong> Check that the owner name, service address, and account number match the phone bill exactly. Then send the request again from step 2.</div>';
+    } else if (sent) {
+      h += '<button class="btn ghost small" type="button" data-keep-port-stage="rejected">The carrier rejected it</button>';
+    }
+    h += '</li>';
+    h += '<li class="keep-step' + (sent ? ' active' : '') + '">' +
+      '<div class="keep-step-title">4. Connect the number to LeadCatcher</div>' +
+      '<p class="small">When the move is finished, the number shows up on your Twilio account. Click this button. The app finds the number and points its calls and texts to this shop. The old number becomes the shop\'s LeadCatcher number. Calls then ring the shop phone first, unless the shop phone is the same number.</p>' +
+      '<button class="btn small" type="button" data-keep-attach' + (sent && c.twilio ? '' : ' disabled') + '>Connect ' + esc(n) + ' to LeadCatcher</button>' +
+      (!c.twilio ? '<p class="muted small">Connect Twilio first.</p>' : (!sent ? '<p class="muted small">Send the request to Twilio first (step 2).</p>' : '<p class="muted small">If Twilio says it does not have the number yet, wait a few minutes and try again.</p>')) +
+    '</li></ol>';
+    return h;
+  }
+
+  function keepForwardHtml(s, c, mode) {
+    var h = '';
+    if (!s.twilioNumber) {
+      return '<p class="small">First get a LeadCatcher number for this shop. Calls will forward to it.</p>' +
+        '<button class="btn small" type="button" data-keep-getnumber' + (c.twilio ? '' : ' disabled') + '>Get LeadCatcher number</button>' +
+        (!c.twilio ? '<p class="muted small">Connect Twilio first: add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN on Render.</p>' : '<p class="muted small">About $1–2 a month on your Twilio account, plus small use fees. The app sets it up.</p>');
+    }
+    h += '<p class="small">Forward calls to the shop\'s LeadCatcher number:</p>' + codeRow(s.twilioNumber);
+    h += '<label class="inline-label keep-carrier">Phone company<select id="keepCarrier" class="select">' + carrierOptions(s.keepCarrier || '') + '</select></label>';
+    h += '<div id="keepFwdSteps">' + forwardStepsHtml(s, mode, s.keepCarrier || '') + '</div>';
+    var phoneIsForwarded = !!(s.phone && s.existingNumber && sameNumber(s.phone, s.existingNumber));
+    if (mode === 'forward_all') {
+      if (phoneIsForwarded || !s.phone) {
+        h += '<div class="keep-result warn"><strong>LeadCatcher cannot ring the shop phone first for this shop.</strong> ' +
+          (phoneIsForwarded ? 'The saved shop phone (' + esc(s.phone) + ') is the same phone that forwards calls. If LeadCatcher called it, the call would loop.' : 'No shop phone is saved.') +
+          ' The AI will answer every forwarded call and send the lead to the shop. If the shop has a second phone for live calls, add it in <strong>Edit shop</strong> as the shop phone, then turn Ring first on here.</div>';
+      } else if (s.ringFirst === false) {
+        h += '<div class="keep-result warn"><strong>The shop phone will not ring.</strong> LeadCatcher is set to answer every call. Turn Ring first on so ' + esc(s.phone) + ' rings first and the shop can answer live. <button class="btn ghost small" type="button" data-keep-ringfirst="on">Turn ring first on</button></div>';
+      } else {
+        h += '<p class="muted small">Ring first is on: LeadCatcher rings ' + esc(s.phone) + ' first. If nobody answers, the AI and text back catch the caller.</p>';
+      }
+    } else {
+      h += '<p class="muted small">When forwarding is on, Ring first is turned off for this shop. The shop phone already rang on the old number, so LeadCatcher answers each forwarded call at once. The shop still gets the lead by text alert and in this dashboard.</p>';
+      if (s.forwardOn && s.ringFirst !== false) {
+        h += '<div class="keep-result warn"><strong>Ring first is on.</strong> LeadCatcher would ring the shop phone a second time. <button class="btn ghost small" type="button" data-keep-ringfirst="off">Turn ring first off</button></div>';
+      }
+    }
+    if (s.forwardOn) {
+      h += '<div class="keep-result ok"><strong>Forwarding is on for ' + esc(s.existingNumber) + '.</strong> Test it from another phone now. Call the old number. ' +
+        (mode === 'forward_all'
+          ? (s.ringFirst !== false && !phoneIsForwarded && s.phone ? 'The shop phone should ring first. Let it ring to hear the AI.' : 'The AI should answer at once.')
+          : 'Let the shop phone ring without answering. LeadCatcher should answer and send a text.') +
+        '</div>' +
+        '<button class="btn ghost small" type="button" data-keep-forward="off">I turned forwarding off</button>' +
+        '<p class="muted small">This button only records the change here. To stop forwarded calls, also turn forwarding off on the shop\'s phone.</p>';
+    } else {
+      h += '<button class="btn small" type="button" data-keep-forward="on">I turned on forwarding</button>' +
+        '<p class="muted small">Click this after you turn on forwarding on the shop\'s phone. It records the step and sets Ring first the right way.</p>';
+    }
+    return h;
+  }
+
+  function keepShop() {
+    return (state.shops || []).find(function (s) { return s.id === keepShopId; }) || null;
+  }
+  function openKeep(id) {
+    keepShopId = id;
+    attachNote = null;
+    renderKeep();
+    $('keepModal').hidden = false;
+  }
+  function closeKeep() {
+    $('keepModal').hidden = true;
+    keepShopId = null;
+  }
+  function renderKeep() {
+    if (!keepShopId) return;
+    var s = keepShop();
+    if (!s) { closeKeep(); return; }
+    var c = state.config || {};
+    $('keepTitle').textContent = 'Use the current number: ' + s.name;
+    $('keepSub').textContent = 'Existing customers keep the number they know. Pick one way to connect it to LeadCatcher. The shop installs nothing.';
+    var h = '<div class="keep-number-row"><label class="inline-label">Number customers call today<input id="keepNumber" maxlength="40" value="' + esc(s.existingNumber || s.phone || '') + '" placeholder="(250) 555-0142"></label><button class="btn ghost small" type="button" data-keep-save-number>Save number</button></div>';
+    h += '<div class="keep-options">' + KEEP_OPTIONS.map(function (o) {
+      var active = s.keepPlan === o.id;
+      return '<button type="button" class="keep-option' + (active ? ' active' : '') + '" data-keep-plan="' + esc(o.id) + '">' +
+        '<span class="keep-option-title">' + esc(o.title) + '</span>' +
+        '<span class="keep-option-tag">' + esc(o.tag) + '</span>' +
+        '<span class="keep-option-desc">' + esc(o.desc) + '</span>' +
+      '</button>';
+    }).join('') + '</div>';
+    if (s.keepPlan === 'port') h += '<div class="keep-detail">' + keepPortHtml(s, c) + '</div>';
+    else if (s.keepPlan === 'forward_all' || s.keepPlan === 'forward_missed') h += '<div class="keep-detail">' + keepForwardHtml(s, c, s.keepPlan) + '</div>';
+    else h += '<p class="muted small keep-pick">Pick one of the three ways above. You can change it later.</p>';
+    $('keepBody').innerHTML = h;
   }
 
   // ---------------------------------------------------------- demo
@@ -413,7 +725,7 @@
           : 'Answers every call with the AI or text back.';
         numberBlock = '<div class="install-row"><div class="install-label">LeadCatcher number <span class="muted small">' + esc(numberNote) + '</span></div>' +
           '<div class="copy-row"><code>' + esc(s.twilioNumber) + '</code><button class="btn ghost small" type="button" data-copy="' + esc(s.twilioNumber) + '">Copy</button></div></div>' +
-          '<p class="muted small">The shop uses this number as its phone line. The shop does nothing: no app, no signup, no settings. To keep the shop\'s old public number, port it to Twilio from your account, or forward its missed and busy calls to this number.</p>';
+          '<p class="muted small">' + (s.oldNumberConnected ? 'This is the shop\'s old number, now on LeadCatcher. ' : 'The shop uses this number as its phone line. ') + 'The shop does nothing: no app, no signup, no settings. To use the shop\'s old number, open <strong>Shops → Use existing number</strong>. The app guides you: move the number to LeadCatcher, or forward its calls.</p>';
       } else {
         var canBuy = !!c.twilio;
         numberBlock = '<div class="install-row"><div class="install-label">LeadCatcher number <span class="muted small">' + (canBuy ? 'One click buys a Canadian number and connects it to this shop.' : 'Connect Twilio once to turn on the phone service.') + '</span></div>' +
@@ -871,6 +1183,7 @@
       address: $('fAddress').value.trim(),
       city: $('fCity').value.trim(),
       phone: $('fPhone').value.trim(),
+      existingNumber: $('fExistingNumber').value.trim(),
       alertNumber: $('fAlert').value.trim(),
       hours: $('fHours').value.trim(),
       services: $('fServices').value.trim(),
@@ -902,6 +1215,131 @@
   });
 
   $('shopCancel').addEventListener('click', resetShopForm);
+
+  // ---------------------------------------------------------- keep number events
+
+  $('keepModal').addEventListener('click', async function (e) {
+    if (e.target.closest('[data-close-keep]')) { closeKeep(); return; }
+    var btn = e.target.closest('button');
+    var s = keepShop();
+    if (!btn || !s) return;
+    var shopPath = '/api/shops/' + encodeURIComponent(s.id) + '/keep';
+
+    if (btn.hasAttribute('data-keep-plan')) {
+      var plan = btn.getAttribute('data-keep-plan');
+      var numVal = $('keepNumber') ? $('keepNumber').value.trim() : '';
+      if (!validNanp(numVal)) { toast('Enter the number customers call today first. Include the area code.'); return; }
+      var planBody = { keepPlan: plan };
+      if (numVal !== (s.existingNumber || '')) planBody.existingNumber = numVal;
+      if (plan === s.keepPlan && !planBody.existingNumber) return;
+      btn.disabled = true;
+      try {
+        await api(shopPath, { method: 'PATCH', body: planBody });
+        attachNote = null;
+        await fetchState();
+      } catch (err) { btn.disabled = false; if (err.message !== 'locked') toast(err.message); }
+      return;
+    }
+    if (btn.hasAttribute('data-keep-save-number')) {
+      var v = $('keepNumber') ? $('keepNumber').value.trim() : '';
+      if (!validNanp(v)) { toast('Enter the full phone number with the area code.'); return; }
+      btn.disabled = true;
+      try {
+        await api(shopPath, { method: 'PATCH', body: { existingNumber: v } });
+        attachNote = null;
+        toast('Number saved');
+        await fetchState();
+      } catch (err) { btn.disabled = false; if (err.message !== 'locked') toast(err.message); }
+      return;
+    }
+    if (btn.hasAttribute('data-keep-save-port')) {
+      var carrierEl = $('keepCarrier');
+      var addrEl = $('keepAddress');
+      btn.disabled = true;
+      try {
+        await api(shopPath, { method: 'PATCH', body: { keepCarrier: carrierEl ? carrierEl.value : '', keepServiceAddress: addrEl ? addrEl.value.trim() : '' } });
+        toast('Papers info saved');
+        await fetchState();
+      } catch (err) { btn.disabled = false; if (err.message !== 'locked') toast(err.message); }
+      return;
+    }
+    if (btn.hasAttribute('data-keep-check')) {
+      var oldCheck = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Checking...';
+      try {
+        var chk = await api(shopPath + '/check', { method: 'POST', body: {} });
+        toast(chk.check.portable ? 'This number can move to LeadCatcher' : 'Twilio says this number cannot move');
+        await fetchState();
+      } catch (err) { btn.disabled = false; btn.textContent = oldCheck; if (err.message !== 'locked') toast(err.message); }
+      return;
+    }
+    if (btn.hasAttribute('data-keep-port-stage')) {
+      var stage = btn.getAttribute('data-keep-port-stage');
+      if (stage === 'rejected' && !confirm('Mark this transfer as rejected by the old carrier?')) return;
+      btn.disabled = true;
+      try {
+        await api(shopPath, { method: 'PATCH', body: { portStage: stage } });
+        attachNote = null;
+        toast(stage === 'submitted' ? 'Marked as sent to Twilio' : 'Marked as rejected: fix the papers and send it again');
+        await fetchState();
+      } catch (err) { btn.disabled = false; if (err.message !== 'locked') toast(err.message); }
+      return;
+    }
+    if (btn.hasAttribute('data-keep-attach')) {
+      if (!confirm('Connect ' + s.existingNumber + ' to ' + s.name + '?\n\nTwilio must have finished the move. The app will point this number\'s calls and texts to LeadCatcher.')) return;
+      var oldAttach = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Connecting...';
+      try {
+        var att = await api('/api/shops/' + encodeURIComponent(s.id) + '/number/attach', { method: 'POST', body: {} });
+        attachNote = att.replacedNumber ? { shopId: s.id, replaced: att.replacedNumber } : null;
+        toast('Number connected: ' + att.number);
+        await fetchState();
+      } catch (err) { btn.disabled = false; btn.textContent = oldAttach; if (err.message !== 'locked') toast(err.message); }
+      return;
+    }
+    if (btn.hasAttribute('data-keep-getnumber')) {
+      getShopNumber(s.id, btn);
+      return;
+    }
+    if (btn.hasAttribute('data-keep-forward')) {
+      var on = btn.getAttribute('data-keep-forward') === 'on';
+      if (on && !confirm('Turn on call forwarding for ' + s.name + '?\n\nCheck that you turned on forwarding on the shop\'s phone to the LeadCatcher number first.')) return;
+      btn.disabled = true;
+      try {
+        await api(shopPath, { method: 'PATCH', body: { forwardOn: on } });
+        toast(on ? 'Forwarding marked as on' : 'Forwarding marked as off');
+        await fetchState();
+      } catch (err) { btn.disabled = false; if (err.message !== 'locked') toast(err.message); }
+      return;
+    }
+    if (btn.hasAttribute('data-keep-ringfirst')) {
+      var rf = btn.getAttribute('data-keep-ringfirst') === 'on';
+      btn.disabled = true;
+      try {
+        await api(shopPath, { method: 'PATCH', body: { ringFirst: rf } });
+        toast(rf ? 'Ring first is on' : 'Ring first is off');
+        await fetchState();
+      } catch (err) { btn.disabled = false; if (err.message !== 'locked') toast(err.message); }
+      return;
+    }
+  });
+
+  $('keepModal').addEventListener('change', async function (e) {
+    if (!e.target || e.target.id !== 'keepCarrier') return;
+    var s = keepShop();
+    if (!s) return;
+    var val = e.target.value;
+    s.keepCarrier = val;
+    var box = $('keepFwdSteps');
+    if (box) box.innerHTML = forwardStepsHtml(s, s.keepPlan, val);
+    if (val) {
+      try {
+        await api('/api/shops/' + encodeURIComponent(s.id) + '/keep', { method: 'PATCH', body: { keepCarrier: val } });
+      } catch (err) { if (err.message !== 'locked') toast(err.message); }
+    }
+  });
 
   async function getShopNumber(id, btn) {
     var shop = state.shops.find(function (s) { return s.id === id; });
@@ -941,6 +1379,8 @@
       var chosen = state.shops.find(function (s) { return s.id === id; });
       demoMode = chosen && chosen.webchatAddon ? 'chat' : 'phone';
       switchTab('demo');
+    } else if (action === 'keep') {
+      openKeep(id);
     } else if (action === 'edit') {
       editShop(id);
     } else if (action === 'copy') {
@@ -967,7 +1407,7 @@
   });
 
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') closeDrawer();
+    if (e.key === 'Escape') { closeDrawer(); closeKeep(); }
   });
 
   $('dSave').addEventListener('click', async function () {

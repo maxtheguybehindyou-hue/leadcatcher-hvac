@@ -170,6 +170,7 @@
             <label>Shop name<input id="fName" required maxlength="100" placeholder="North Island Heating"></label>
             <label>City or area<input id="fCity" maxlength="80" placeholder="Comox Valley"></label>
             <label>Shop phone (rings first)<input id="fPhone" maxlength="40" placeholder="(250) 890-0465"></label>
+            <label>Number customers call today (optional)<input id="fExistingNumber" maxlength="40" placeholder="(250) 555-0199"></label>
             <label>Owner alert phone (lead texts)<input id="fAlert" maxlength="40" placeholder="+12505550142"></label>
             <label>Owner name<input id="fOwner" maxlength="80" placeholder="Alex Smith"></label>
             <label>Owner email<input id="fEmail" type="email" maxlength="120" placeholder="alex@shop.ca"></label>
@@ -202,7 +203,7 @@
           <div class="panel-head">
             <div>
               <h2>Shops</h2>
-              <p class="muted">Add each shop and its phone number. Click "Get LeadCatcher number" to give it a managed phone line. The shop does nothing.</p>
+              <p class="muted">Add each shop and its phone number. Click <strong>Get LeadCatcher number</strong> for a new managed line, or <strong>Use existing number</strong> to keep the number customers already call. The shop does nothing.</p>
             </div>
           </div>
           <div id="shopList" class="shop-list"></div>
@@ -230,13 +231,27 @@
           <li><strong>Add a shop.</strong> Open <strong>Shops</strong> and enter the shop name, the shop's phone number (it rings first), the owner alert phone, hours, and services. Save.</li>
           <li><strong>Get its LeadCatcher number.</strong> Click <strong>Get LeadCatcher number</strong> for the shop. The program buys a Canadian number, connects the call and text webhooks, and shows the number here. The shop does nothing: no app, no signup, no settings. It works with any phone, including iPhone.</li>
           <li><strong>How calls work.</strong> A customer calls the LeadCatcher number. The shop's own phone rings first. If the shop answers, it is a normal call. If nobody answers, the caller gets the text back. With AI voice pickup on, the assistant also answers the caller and takes the problem, name, and address. The lead and the owner alert go to the dashboard.</li>
-          <li><strong>Keep the shop's old number (optional).</strong> Port the shop's old number to Twilio from your Twilio account, or forward its missed and busy calls to the LeadCatcher number.</li>
+          <li><strong>Keep the shop's current number.</strong> Click <strong>Use existing number</strong> on the shop in <strong>Shops</strong>. The app guides you through one of three ways: forward only missed calls, forward all calls, or move the number to LeadCatcher. Existing customers keep calling the number they know.</li>
           <li><strong>Website chat add-on (optional).</strong> Turn on "Website chat add-on" for the shop in Shops. Paste the one-line snippet below into the shop's website (WordPress Custom HTML, Wix Embed, Squarespace Code Block, or ask their web person).</li>
         </ol>
         <p class="muted small">The phone service needs Twilio (paid). Twilio says Canadian local numbers need a Canadian A2P 10DLC registration in Trust Hub before business texts go out, and carriers can filter local-number texts. Finish that in Twilio before a shop goes live. App hosting stays free.</p>
       </div>
     </section>
   </main>
+
+  <div id="keepModal" class="keep-modal" hidden>
+    <div class="keep-back" data-close-keep></div>
+    <div class="keep-card" role="dialog" aria-modal="true" aria-labelledby="keepTitle">
+      <div class="drawer-head">
+        <div>
+          <h3 id="keepTitle">Use the shop's current number</h3>
+          <p class="muted small" id="keepSub"></p>
+        </div>
+        <button class="btn ghost small" type="button" data-close-keep>Close</button>
+      </div>
+      <div id="keepBody" class="keep-body"></div>
+    </div>
+  </div>
 
   <div id="drawer" class="drawer" hidden>
     <div class="drawer-back" data-close-drawer></div>
