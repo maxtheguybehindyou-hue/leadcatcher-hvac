@@ -357,7 +357,12 @@ function getOrCreateLead(shop, phone, source, channel) {
 }
 
 function isEmergencyText(text) {
-  return /(gas\s*leak|smell(s|ing)?\s+(like\s+)?(gas|rotten\s+eggs?|sulfur|sulphur)|(rotten\s+egg|sulfur|sulphur)\s+smell|gas\s+smell|carbon\s+monoxide|\bco\s+(alarm|detector)\b|smoke\s+(coming|from)|on\s+fire|\bfire\b(?!\s*up)|can'?t\s+breathe|no\s+heat.{0,30}(baby|infant|elderly|newborn))/i.test(String(text || ''));
+  return /(gas\s*leak|smell(s|ing)?\s+(like\s+)?(gas|rotten\s+eggs?|sulfur|sulphur)|(rotten\s+egg|sulfur|sulphur)\s+smell|gas\s+smell|carbon\s+monoxide|\bco\s+(alarm|detector)\b|smoke\s+(coming|from)|on\s+fire|\bfire\b(?!\s*up)|can'?t\s+breathe)/i.test(String(text || ''));
+}
+// A home with no heat and a baby, an older person, or someone sick is urgent.
+// It is not a gas leak, so the chat must not tell them to leave and call 911.
+function isVulnerableNoHeat(text) {
+  return /(no\s+heat|without\s+heat|heat\s+is\s+out|freezing).{0,40}(baby|infant|newborn|elderly|senior|sick|disabled)|(baby|infant|newborn|elderly|senior|sick|disabled).{0,40}(no\s+heat|without\s+heat|heat\s+is\s+out|freezing)/i.test(String(text || ''));
 }
 
 async function alertOwner(shop, lead) {
@@ -458,6 +463,7 @@ async function askAi(shop, lead, channel, body, history) {
     'Keep it natural and human. Short sentences. No slang, no scripts, no corporate talk. Do not overdo it: one warm line, then one clear question.',
     'Ask for one missing item per reply. Keep replies under 40 words. Use plain text. No emojis. No prices. Do not promise exact appointment times.',
     'If the caller mentions a gas smell, a rotten egg or sulfur smell, a carbon monoxide alarm, smoke, or fire: set urgent true and tell them to leave the building and call 911 or their gas utility right now. Sound worried for their safety, but stay calm and clear.',
+    'If the caller has no heat and a baby, an infant, an older person, or someone sick at home, set urgent true. Sound caring and say the team will treat it as a priority. Do not tell them to call 911 unless there is a gas, smoke, or fire danger.',
     'When you have name, issue, address, and phone, set done true and tell them warmly that the team will contact them to confirm.',
     'If done is already true, answer briefly and kindly and remind them the team will follow up.',
     'Return ONLY valid JSON in this exact shape: {"reply":"...","name":"","phone":"","address":"","issue":"","urgent":false,"done":false}',
@@ -580,6 +586,7 @@ function fallbackReply(shop, lead, body, channel) {
 async function respondToLead(shop, lead, body, opts) {
   const channel = opts.channel || lead.channel || 'sms';
   const smsLive = !!opts.smsLive;
+  const meta = opts.meta || {};
   const incoming = addMessage(lead, 'in', body, 'customer');
   lead.updatedAt = nowIso();
 
@@ -588,11 +595,14 @@ async function respondToLead(shop, lead, body, opts) {
     if (!lead.issue) lead.issue = 'EMERGENCY: ' + cleanStr(body, 200);
     const reply = renderTemplate(shop.emergency || DEFAULT_EMERGENCY, shop);
     addMessage(lead, 'out', reply, 'emergency');
+    meta.guided = false;
+    meta.emergency = true;
     if (smsLive) await sendSms(shop, lead.phone, reply, true);
     await alertOwner(shop, lead);
     saveDb();
     return reply;
   }
+  if (isVulnerableNoHeat(body)) lead.urgent = true;
 
   const history = db.messages
     .filter((m) => m.leadId === lead.id && m.id !== incoming.id && (m.direction === 'in' || m.direction === 'out'))
@@ -610,8 +620,10 @@ async function respondToLead(shop, lead, body, opts) {
     applyAiResult(lead, result);
     reply = cleanStr(result.reply, 800);
     if (!reply) reply = 'Thanks — the team has your details and will follow up.';
+    meta.guided = false;
   } else {
     reply = fallbackReply(shop, lead, body, channel);
+    meta.guided = true;
   }
 
   addMessage(lead, 'out', reply, 'reply');
@@ -683,8 +695,9 @@ async function processWidgetMessage(shop, sessionId, rawText) {
     };
     db.leads.push(lead);
   }
-  const reply = await respondToLead(shop, lead, body, { channel: 'webchat', smsLive: false });
-  return { reply: reply, lead: lead };
+  const meta = {};
+  const reply = await respondToLead(shop, lead, body, { channel: 'webchat', smsLive: false, meta: meta });
+  return { reply: reply, lead: lead, meta: meta };
 }
 
 // ---------------------------------------------------------------- HTTP helpers
@@ -947,7 +960,7 @@ async function handler(req, res) {
         if (!body) return sendJson(res, 400, { error: 'Bad JSON' }, cors);
         const out = await processWidgetMessage(shop, body.sessionId, body.text);
         if (out.error) return sendJson(res, out.status || 400, { error: out.error }, cors);
-        return sendJson(res, 200, { reply: out.reply, done: !!out.lead.done }, cors);
+        return sendJson(res, 200, { reply: out.reply, done: !!out.lead.done, guided: !!out.meta.guided, emergency: !!out.meta.emergency }, cors);
       }
     }
     return sendJson(res, 404, { error: 'Not found' }, cors);
@@ -1036,6 +1049,28 @@ async function handler(req, res) {
           remoteStore: remoteEnabled(),
         },
       });
+    }
+
+    // Simulated text message for the Control app. It runs the same SMS
+    // conversation as Twilio, but saves no real phone number and sends no text.
+    if (pathname === '/api/sms-test' && method === 'POST') {
+      const body = parseJson(await readBody(req, 16 * 1024));
+      if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
+      const shop = getShop(cleanStr(body.shopId, 80) || 'demo-shop');
+      if (!shop) return sendJson(res, 404, { error: 'Shop not found' });
+      const sid = cleanStr(body.sessionId, 80);
+      const text = cleanStr(body.text, 1000);
+      if (!sid || !text) return sendJson(res, 400, { error: 'Write a message first.' });
+      // One fake caller number per test chat, in the fictional 555 range.
+      let hash = 0;
+      for (const ch of sid) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+      const phone = '+1250555' + String(hash % 10000).padStart(4, '0');
+      const lead = getOrCreateLead(shop, phone, 'sms', 'sms');
+      if (!lead.visitorId) lead.visitorId = sid;
+      lead.updatedAt = nowIso();
+      const meta = {};
+      const reply = await respondToLead(shop, lead, text, { channel: 'sms', smsLive: false, meta: meta });
+      return sendJson(res, 200, { reply: reply, done: !!lead.done, guided: !!meta.guided, emergency: !!meta.emergency, phone: phone });
     }
 
     if (pathname === '/api/shops' && method === 'POST') {
