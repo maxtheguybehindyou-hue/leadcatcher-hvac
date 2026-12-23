@@ -56,6 +56,8 @@ const AI_MODEL = process.env.AI_MODEL || 'gpt-4o-mini';
 const DASH_KEY = process.env.DASHBOARD_KEY || '';
 const BASE_URL = (process.env.BASE_URL || '').replace(/\/+$/, '');
 const TWILIO_VALIDATE = process.env.TWILIO_VALIDATE !== 'false';
+const KEEP_DOC_KINDS = ['bill', 'loa'];
+const KEEP_DOC_MAX = 5 * 1024 * 1024; // 5 MB for each port paper
 
 const DEFAULT_TEXTBACK = "Hi, this is {shop}. Sorry we missed your call! Reply here and we'll help you get booked in. Reply STOP to opt out.";
 const DEFAULT_EMERGENCY = "I'm really worried about your safety. Please get everyone out of the building right now and call 911 or your gas utility from outside. I am alerting {shop} now. Stay safe.";
@@ -380,14 +382,32 @@ function normalizeDb(data) {
     shop.keepPlan = ['port', 'forward_all', 'forward_missed'].includes(shop.keepPlan) ? shop.keepPlan : '';
     shop.keepCarrier = cleanStr(shop.keepCarrier, 40);
     shop.keepServiceAddress = cleanStr(shop.keepServiceAddress, 200);
+    shop.keepAccountName = cleanStr(shop.keepAccountName, 120);
+    shop.keepAccountNumber = cleanStr(shop.keepAccountNumber, 60);
     shop.portStage = ['collecting', 'submitted', 'waiting', 'rejected', 'done'].includes(shop.portStage) ? shop.portStage : '';
     shop.portNote = cleanStr(shop.portNote, 600);
     shop.forwardOn = shop.forwardOn === true;
     shop.ringFirstWasOn = shop.ringFirstWasOn === true;
     shop.keepUpdatedAt = cleanStr(shop.keepUpdatedAt, 40);
+    // Saved port papers: names and sizes only. The files live in their own
+    // store keys so the main data stays small.
+    const rawDocs = shop.keepDocs && typeof shop.keepDocs === 'object' ? shop.keepDocs : {};
+    shop.keepDocs = {};
+    for (const kind of KEEP_DOC_KINDS) {
+      const doc = rawDocs[kind];
+      if (doc && typeof doc === 'object' && cleanStr(doc.name, 120)) {
+        shop.keepDocs[kind] = {
+          name: cleanStr(doc.name, 120),
+          type: cleanStr(doc.type, 40),
+          size: Number.isFinite(Number(doc.size)) && Number(doc.size) > 0 ? Math.round(Number(doc.size)) : 0,
+          uploadedAt: cleanStr(doc.uploadedAt, 40),
+        };
+      }
+    }
     const pc = shop.portCheck && typeof shop.portCheck === 'object' ? shop.portCheck : null;
     shop.portCheck = pc && typeof pc.portable === 'boolean' ? {
       portable: pc.portable,
+      manual: pc.manual === true,
       reason: cleanStr(pc.reason, 160),
       pinRequired: pc.pinRequired === true,
       alreadyInTwilio: pc.alreadyInTwilio === true,
@@ -461,6 +481,100 @@ function pushRemote() {
 function saveDb() {
   saveLocalOnly();
   pushRemote();
+}
+
+// ---------------------------------------------------------------- port papers
+
+// Port papers (phone bill and signed LOA) are stored as base64 JSON under
+// their own keys, away from the main data. Local copy + remote store, the
+// same way the main data is kept.
+async function remoteSetKey(key, value) {
+  const res = await fetch(REMOTE_URL, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + REMOTE_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(['SET', key, value]),
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 200));
+  await res.text();
+}
+async function remoteGetKey(key) {
+  const res = await fetch(REMOTE_URL, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + REMOTE_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(['GET', key]),
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 200));
+  const data = await res.json();
+  return typeof data.result === 'string' && data.result ? data.result : null;
+}
+async function remoteDelKey(key) {
+  const res = await fetch(REMOTE_URL, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + REMOTE_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(['DEL', key]),
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 200));
+  await res.text();
+}
+function docSafeId(shopId) {
+  return String(shopId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+function docLocalFile(shopId, kind) {
+  return path.join(DATA_DIR, 'docs', docSafeId(shopId) + '-' + kind + '.json');
+}
+function docRemoteKey(shopId, kind) {
+  return REMOTE_KEY + ':doc:' + shopId + ':' + kind;
+}
+async function writeDocBlob(shopId, kind, jsonText) {
+  const dir = path.join(DATA_DIR, 'docs');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(docLocalFile(shopId, kind), jsonText);
+  if (remoteEnabled()) await remoteSetKey(docRemoteKey(shopId, kind), jsonText);
+}
+async function readDocBlob(shopId, kind) {
+  if (remoteEnabled()) {
+    try {
+      const raw = await remoteGetKey(docRemoteKey(shopId, kind));
+      if (raw) return raw;
+    } catch (e) {
+      console.error('Could not read a port paper from the remote store:', e.message);
+    }
+  }
+  try {
+    return fs.readFileSync(docLocalFile(shopId, kind), 'utf8');
+  } catch (e) {
+    return null;
+  }
+}
+async function removeDocBlob(shopId, kind) {
+  try { fs.unlinkSync(docLocalFile(shopId, kind)); } catch (e) {}
+  if (remoteEnabled()) {
+    try { await remoteDelKey(docRemoteKey(shopId, kind)); } catch (e) {
+      console.error('Could not delete a port paper from the remote store:', e.message);
+    }
+  }
+}
+async function removeShopDocs(shopId) {
+  for (const kind of KEEP_DOC_KINDS) await removeDocBlob(shopId, kind);
+}
+// The file type comes from the file bytes, not from the browser.
+function keepDocType(buf) {
+  if (buf.length >= 5 && buf.slice(0, 5).toString('latin1') === '%PDF-') return 'application/pdf';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length >= 8 && buf[0] === 0x89 && buf.slice(1, 4).toString('latin1') === 'PNG') return 'image/png';
+  if (buf.length >= 12 && buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  if (buf.length >= 12 && buf.slice(4, 8).toString('latin1') === 'ftyp') {
+    const brand = buf.slice(8, 12).toString('latin1');
+    if (/^(heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1)$/.test(brand)) return 'image/heic';
+  }
+  return '';
+}
+function keepDocExt(type) {
+  if (type === 'application/pdf') return '.pdf';
+  if (type === 'image/png') return '.png';
+  if (type === 'image/webp') return '.webp';
+  if (type === 'image/heic') return '.heic';
+  return '.jpg';
 }
 
 async function loadDb() {
@@ -576,6 +690,9 @@ function publicShop(shop) {
     keepPlan: shop.keepPlan || '',
     keepCarrier: shop.keepCarrier || '',
     keepServiceAddress: shop.keepServiceAddress || '',
+    keepAccountName: shop.keepAccountName || '',
+    keepAccountNumber: shop.keepAccountNumber || '',
+    keepDocs: shop.keepDocs || {},
     portStage: shop.portStage || '',
     portNote: shop.portNote || '',
     portCheck: shop.portCheck || null,
@@ -1940,13 +2057,24 @@ async function handler(req, res) {
         const e164 = normalizePhone(shop.existingNumber);
         const r = await twilioNumbersRequest('/v1/Porting/Portability/PhoneNumber/' + encodeURIComponent(e164));
         const d = r.data || {};
-        const already = !r.ok && Number(d.code) === 22131;
-        if (!r.ok && !already) {
+        const rcode = Number(d.not_portable_reason_code || d.code || 0);
+        const already = rcode === 22131;
+        // 22133 = MANUAL_PORTING_AVAILABLE. Twilio cannot start this port
+        // through the API (all Canadian numbers need a manual request), but
+        // the number can still move to Twilio. Do not say "cannot move".
+        const manual = !already && (rcode === 22133 || d.not_portable_reason === 'MANUAL_PORTING_AVAILABLE');
+        // Twilio answers HTTP 400 with a reason code for numbers it cannot
+        // port (22130 unsupported, 22132/22136 on another Twilio account).
+        // Those are real answers, not errors.
+        const notPortable = !already && !manual && (r.ok || [22130, 22132, 22136].includes(rcode));
+        if (!r.ok && !already && !manual && !notPortable) {
           return sendJson(res, 400, { error: twilioError(r, 'Twilio could not check this number. Try again in a minute.') });
         }
+        const rawReason = String(d.not_portable_reason || d.message || '');
         shop.portCheck = {
-          portable: already || d.portable === true,
-          reason: cleanStr(d.not_portable_reason || d.message || '', 160),
+          portable: already || manual || d.portable === true,
+          manual: manual && d.portable !== true,
+          reason: already || manual ? '' : cleanStr(rawReason || (notPortable ? 'NOT_PORTABLE' : ''), 160),
           pinRequired: d.pin_and_account_number_required === true,
           alreadyInTwilio: already,
           checkedAt: nowIso(),
@@ -1957,6 +2085,73 @@ async function handler(req, res) {
       } catch (e) {
         return sendJson(res, 400, { error: cleanStr(e.message || 'Twilio could not check this number', 220) });
       }
+    }
+
+    // Save or remove the shop's port papers (phone bill, signed LOA) by drag
+    // and drop in the dashboard. Files stay out of the main data.
+    const keepDocMatch = pathname.match(/^\/api\/shops\/([^/]+)\/keep\/doc\/([^/]+)$/);
+    if (keepDocMatch) {
+      const shop = getShop(decodeURIComponent(keepDocMatch[1]));
+      if (!shop) return sendJson(res, 404, { error: 'Shop not found' });
+      const kind = decodeURIComponent(keepDocMatch[2]);
+      if (!KEEP_DOC_KINDS.includes(kind)) return sendJson(res, 404, { error: 'Unknown paper type' });
+      const label = kind === 'bill' ? 'phone bill' : 'signed LOA';
+      if (method === 'PUT' || method === 'POST') {
+        let raw;
+        try {
+          raw = await readBody(req, 8 * 1024 * 1024);
+        } catch (e) {
+          return sendJson(res, 413, { error: 'The file is too large. Use a file under 5 MB.' });
+        }
+        const body = parseJson(raw);
+        if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
+        let data = typeof body.data === 'string' ? body.data : '';
+        if (data.slice(0, 5) === 'data:') {
+          const comma = data.indexOf(',');
+          data = comma > 0 ? data.slice(comma + 1) : '';
+        }
+        data = data.replace(/\s+/g, '');
+        if (!data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return sendJson(res, 400, { error: 'The file is empty or damaged. Try again.' });
+        const buf = Buffer.from(data, 'base64');
+        if (!buf.length) return sendJson(res, 400, { error: 'The file is empty or damaged. Try again.' });
+        if (buf.length > KEEP_DOC_MAX) return sendJson(res, 413, { error: 'The file is too large. Use a file under 5 MB.' });
+        const type = keepDocType(buf);
+        if (!type) return sendJson(res, 400, { error: 'Use a PDF or a photo of the paper (JPG, PNG, WEBP, HEIC).' });
+        const name = cleanStr(body.name, 120) || (label.replace(/[^a-z]/gi, '-') + keepDocExt(type));
+        const meta = { name: name, type: type, size: buf.length, uploadedAt: nowIso() };
+        try {
+          await writeDocBlob(shop.id, kind, JSON.stringify(Object.assign({ data: data }, meta)));
+        } catch (e) {
+          console.error('Could not save a port paper:', e.message);
+          return sendJson(res, 400, { error: 'Could not save the file. Try again in a minute.' });
+        }
+        if (!shop.keepDocs || typeof shop.keepDocs !== 'object') shop.keepDocs = {};
+        shop.keepDocs[kind] = meta;
+        shop.keepUpdatedAt = nowIso();
+        shop.updatedAt = nowIso();
+        saveDb();
+        return sendJson(res, 200, { ok: true, shop: publicShop(shop), doc: meta });
+      }
+      if (method === 'GET') {
+        const raw = await readDocBlob(shop.id, kind);
+        const doc = parseJson(raw);
+        if (!doc || !doc.data) return sendJson(res, 404, { error: 'No ' + label + ' saved yet.' });
+        return sendJson(res, 200, {
+          name: doc.name || '',
+          type: doc.type || '',
+          size: doc.size || 0,
+          data: doc.data,
+          uploadedAt: doc.uploadedAt || '',
+        });
+      }
+      if (method === 'DELETE') {
+        await removeDocBlob(shop.id, kind);
+        if (shop.keepDocs) delete shop.keepDocs[kind];
+        shop.keepUpdatedAt = nowIso();
+        saveDb();
+        return sendJson(res, 200, { ok: true, shop: publicShop(shop) });
+      }
+      return sendJson(res, 405, { error: 'Method not allowed' });
     }
 
     // Save progress for the shop's old number: papers, port steps, forwarding.
@@ -1998,7 +2193,12 @@ async function handler(req, res) {
         const v = cleanStr(body.existingNumber, 40);
         shop.existingNumber = v;
         if (v !== prevExisting) {
+          // A new number needs new papers. Drop the old bill and LOA.
           shop.portCheck = null;
+          shop.keepAccountNumber = '';
+          const hadDocs = !!(shop.keepDocs && Object.keys(shop.keepDocs).length);
+          shop.keepDocs = {};
+          if (hadDocs) await removeShopDocs(shop.id);
           if (shop.portStage === 'done' && !(shop.twilioNumber && samePhone(shop.twilioNumber, v))) {
             shop.portStage = shop.keepPlan === 'port' ? 'collecting' : '';
           }
@@ -2014,6 +2214,8 @@ async function handler(req, res) {
       }
       if (body.keepCarrier !== undefined) shop.keepCarrier = cleanStr(body.keepCarrier, 40);
       if (body.keepServiceAddress !== undefined) shop.keepServiceAddress = cleanStr(body.keepServiceAddress, 200);
+      if (body.keepAccountName !== undefined) shop.keepAccountName = cleanStr(body.keepAccountName, 120);
+      if (body.keepAccountNumber !== undefined) shop.keepAccountNumber = cleanStr(body.keepAccountNumber, 60);
       if (body.portNote !== undefined) shop.portNote = cleanStr(body.portNote, 600);
       if (body.portStage !== undefined) shop.portStage = String(body.portStage || '');
       if (body.forwardOn !== undefined) {
@@ -2112,6 +2314,10 @@ async function handler(req, res) {
         shop.portStage = 'done';
         shop.forwardOn = false;
         shop.ringFirstWasOn = false;
+        // The move is done. Remove the saved papers.
+        const hadDocs = !!(shop.keepDocs && Object.keys(shop.keepDocs).length);
+        shop.keepDocs = {};
+        if (hadDocs) await removeShopDocs(shop.id);
         // The old phone line stops working after the move. Ring the shop
         // phone only when it is a different number.
         shop.ringFirst = !!(shop.phone && !samePhone(shop.phone, shop.twilioNumber));
@@ -2336,7 +2542,12 @@ async function handler(req, res) {
         const next = shopFromBody(body, shop);
         if (!next.bridgeKey) next.bridgeKey = newBridgeKey();
         if (next.existingNumber !== shop.existingNumber) {
+          // A new number needs new papers. Drop the old bill and LOA.
+          const hadDocs = !!(shop.keepDocs && Object.keys(shop.keepDocs).length);
           next.portCheck = null;
+          next.keepAccountNumber = '';
+          next.keepDocs = {};
+          if (hadDocs) await removeShopDocs(shop.id);
           if (next.portStage === 'done' && !(next.twilioNumber && next.existingNumber && samePhone(next.twilioNumber, next.existingNumber))) {
             next.portStage = next.keepPlan === 'port' ? 'collecting' : '';
           }
@@ -2355,6 +2566,7 @@ async function handler(req, res) {
         db.messages = db.messages.filter((m) => m.shopId !== shop.id && !leadIds.has(m.leadId));
         db.bridgeOutbox = (db.bridgeOutbox || []).filter((m) => m.shopId !== shop.id);
         db.invoices = (db.invoices || []).filter((i) => i.shopId !== shop.id);
+        await removeShopDocs(shop.id);
         saveDb();
         return sendJson(res, 200, { ok: true });
       }

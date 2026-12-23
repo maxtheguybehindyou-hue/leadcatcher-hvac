@@ -15,6 +15,11 @@
   var PROSPECT_STATUSES = ['Not called', 'No answer', 'Callback', 'Demo booked', 'Emailed', 'YES', 'No', 'Do not call'];
   var keepShopId = null;
   var attachNote = null;
+  var keepDocPickKind = null;
+  var keepDragging = false;
+  var keepDraggingText = false;
+  var KEEP_DOC_KINDS = ['bill', 'loa'];
+  var KEEP_DOC_MAX = 5 * 1024 * 1024;
   var CARRIERS = [
     { id: 'rogers', name: 'Rogers (cell)' },
     { id: 'fido', name: 'Fido (cell)' },
@@ -30,11 +35,12 @@
     { id: 'other', name: 'Other or not sure' }
   ];
   var KEEP_OPTIONS = [
-    { id: 'forward_missed', title: 'Forward only missed calls', tag: 'Best for most shops · same day', desc: 'Keep the phone and the number as they are. The shop phone rings as it does now. If the shop is busy or does not answer, the call goes to LeadCatcher. The AI answers and texts the caller. Texts sent to the old number stay on the old phone.' },
-    { id: 'forward_all', title: 'Forward all calls', tag: 'Same day · when the phone cannot forward only missed calls', desc: 'Send every call on the old number to a LeadCatcher number. If the shop has a second phone, LeadCatcher can ring it first. If the old phone is the only phone, the AI answers every call. Texts sent to the old number stay on the old phone.' },
-    { id: 'port', title: 'Move the number to LeadCatcher', tag: 'Best for calls and texts on the same number · 5–15 days', desc: 'The old number moves to Twilio. Existing customers keep calling and texting the same number. Calls ring the shop phone first. The old phone line stops working after the move, so the shop needs a second phone to ring. Missed calls get a text back and AI voice pickup.' }
+    { id: 'forward_missed', title: 'Forward missed calls', tag: 'Best for most shops · works today', desc: 'The shop keeps its phone and number. If the shop is busy or does not answer, the call goes to LeadCatcher. The AI answers and texts the caller. Texts to the old number stay on the old phone.' },
+    { id: 'forward_all', title: 'Forward all calls', tag: 'Works today · if missed-call forwarding is not possible', desc: 'Every call on the old number goes to a LeadCatcher number. If the shop has a second phone, LeadCatcher rings it first. Texts to the old number stay on the old phone.' },
+    { id: 'port', title: 'Move the number to LeadCatcher', tag: 'Same number for calls and texts · 5–15 days', desc: 'The old number moves to Twilio. Calls and texts stay on the same number. The shop needs a second phone to ring first. The old line stops working after the move.' }
   ];
   var TWILIO_PORT_URL = 'https://console.twilio.com/us1/develop/phone-numbers/port-host';
+  var INTL_PORT_FORM_URL = 'https://twlo.my.salesforce-sites.com/InternationalPorting';
   var LOA_URL = 'https://twilio.com/content/dam/twilio-com/global/en/guidelines/CanadianLOA.pdf';
 
   var TPL_TEXTBACK = "Hi, this is {shop}. Sorry we missed your call! Reply here and we'll help you get booked in. Reply STOP to opt out.";
@@ -321,9 +327,10 @@
   function oldNumberStatus(s) {
     if (!s.existingNumber || s.oldNumberConnected) return '';
     if (s.keepPlan === 'port') {
-      if (s.portStage === 'submitted' || s.portStage === 'waiting') return 'Move to LeadCatcher sent: waiting for the switch';
+      var docs = docCount(s);
+      if (s.portStage === 'submitted' || s.portStage === 'waiting') return 'Move to LeadCatcher sent: waiting for the switch' + (docs ? ' · papers ' + docs + ' of 2' : '');
       if (s.portStage === 'rejected') return 'Move rejected by the old carrier: fix and send again';
-      return 'Move to LeadCatcher: papers not sent yet';
+      return docs >= 2 ? 'Papers ready (bill + LOA): send the request to Twilio' : 'Move to LeadCatcher: papers ' + docs + ' of 2 added';
     }
     if (s.keepPlan === 'forward_all') return s.forwardOn ? 'Forwarding all calls: on' : 'Forward all calls: not turned on yet';
     if (s.keepPlan === 'forward_missed') return s.forwardOn ? 'Forwarding missed calls: on' : 'Forward missed calls: not turned on yet';
@@ -346,7 +353,7 @@
         ? '<div class="shop-number"><span class="muted small">' + (same ? 'LeadCatcher number · the shop\'s old number' : 'LeadCatcher number') + '</span><strong>' + esc(s.twilioNumber) + '</strong><span class="muted small">' + ringLine + '</span></div>'
         : '<div class="shop-number none"><span class="muted small">LeadCatcher number</span><strong>Not set</strong></div>';
       var oldBlock = s.existingNumber
-        ? '<div class="shop-old"><span class="muted small">Number customers call today</span><strong>' + esc(s.existingNumber) + '</strong><span class="muted small">' + esc(same ? 'Moved to LeadCatcher' : oldNumberStatus(s)) + '</span></div>'
+        ? '<div class="shop-old"><span class="muted small">Number customers call today</span><strong>' + esc(formatNanp(s.existingNumber)) + '</strong><span class="muted small">' + esc(same ? 'Moved to LeadCatcher' : oldNumberStatus(s)) + '</span></div>'
         : '';
       var addonNames = shopAddonList(s).map(function (a) { return a.name; });
       var ownerLine = [s.ownerName, s.email].filter(Boolean).join(' · ');
@@ -504,6 +511,116 @@
     return h;
   }
 
+  function formatNanp(v) {
+    var d = tenDigits(v);
+    return d ? '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6) : String(v || '');
+  }
+  function formatBytes(n) {
+    var v = Number(n) || 0;
+    if (v >= 1024 * 1024) return (Math.round(v / (1024 * 1024) * 10) / 10) + ' MB';
+    if (v >= 1024) return Math.round(v / 1024) + ' KB';
+    return v + ' bytes';
+  }
+  function isTollFree(v) {
+    var d = tenDigits(v);
+    return !!d && ['800', '833', '844', '855', '866', '877', '888'].indexOf(d.slice(0, 3)) >= 0;
+  }
+  function docMeta(s, kind) {
+    return (s && s.keepDocs && s.keepDocs[kind]) ? s.keepDocs[kind] : null;
+  }
+  function docCount(s) {
+    return KEEP_DOC_KINDS.filter(function (k) { return !!docMeta(s, k); }).length;
+  }
+  function planTitle(id) {
+    for (var i = 0; i < KEEP_OPTIONS.length; i++) if (KEEP_OPTIONS[i].id === id) return KEEP_OPTIONS[i].title;
+    return 'Way saved';
+  }
+  function portReasonText(reason) {
+    var r = String(reason || '').toUpperCase();
+    if (!r) return '';
+    if (r.indexOf('ALREADY_IN_TWILIO_DIFFERENT_OWNER') >= 0 || r.indexOf('ALREADY_IN_ONE_OF_YOUR_TWILIO_ACCOUNTS') >= 0) return 'this number is already on another Twilio account';
+    if (r.indexOf('UNSUPPORTED') >= 0) return 'Twilio does not support this number, area, or carrier';
+    if (r.indexOf('INVALID_PHONE_NUMBER') >= 0) return 'the number is not valid';
+    if (r.indexOf('MANUAL_PORTING_AVAILABLE') >= 0) return 'Twilio moves this number by hand';
+    if (r.indexOf('ERROR_INTERNAL_SERVER_ERROR') >= 0) return 'Twilio had a server error; try again';
+    if (/^[A-Z0-9_ ]+$/.test(r)) return r.toLowerCase().replace(/_/g, ' ');
+    return reason;
+  }
+
+  // A message the operator can copy and send to the shop owner.
+  function forwardCopyText(s, mode) {
+    var n = tenDigits(s.twilioNumber);
+    var carrier = s.keepCarrier || '';
+    var who = carrierName(carrier).replace(/ \(cell\)$/, '') || 'the phone company';
+    var to = formatNanp(s.twilioNumber);
+    var lines = [];
+    lines.push('Hi ' + (s.ownerName || s.name) + ', to send calls from ' + (s.existingNumber || 'the shop number') + ' to LeadCatcher (' + to + '):');
+    if (mode === 'forward_all') {
+      if (['rogers', 'fido', 'freedom', 'telus', 'koodo'].indexOf(carrier) >= 0) {
+        lines.push('1. On the shop phone, dial *21*' + n + '# and press Call.');
+        lines.push('2. Test: call the shop number from another phone.');
+        lines.push('To turn it off later, dial ' + (carrier === 'rogers' || carrier === 'fido' ? '##21#' : '#21#') + '.');
+      } else if (carrier === 'home') {
+        lines.push('On the shop home phone, dial *72. When you hear the tone, dial ' + to + ' and wait for the confirmation. To turn it off later, dial *73.');
+      } else if (carrier === 'office') {
+        lines.push('In the office phone system call settings, forward all calls to ' + to + '. If you do not manage the phone system, ask your phone provider to set it.');
+      } else {
+        lines.push('In the phone call settings, turn on call forwarding of all calls to ' + to + '. On an iPhone: Settings > Phone > Call Forwarding. Or ask ' + who + ' to set it.');
+      }
+    } else {
+      if (carrier === 'rogers' || carrier === 'fido' || carrier === 'telus' || carrier === 'koodo' || carrier === 'freedom') {
+        var off = (carrier === 'rogers' || carrier === 'fido') ? ['##61#', '##67#', '##62#'] : ['#61#', '#67#', '#62#'];
+        lines.push('On the shop phone, dial each code and press Call:');
+        lines.push('When nobody answers: *61*' + n + '#');
+        lines.push('When the line is busy: *67*' + n + '#');
+        lines.push('When the phone is off or has no signal: *62*' + n + '#');
+        if (carrier === 'rogers' || carrier === 'fido') lines.push('Turn off carrier voicemail first, or these codes will not work.');
+        lines.push('To turn them off: ' + off.join(' '));
+      } else if (carrier === 'home') {
+        lines.push('Ask ' + who + ' to turn on call forward busy and call forward no answer to ' + to + '. Do not use *72: that forwards all calls.');
+      } else if (carrier === 'office') {
+        lines.push('Ask the office phone system provider to forward busy and unanswered calls to ' + to + '.');
+      } else {
+        lines.push('Ask ' + who + ' to turn on call forwarding for busy calls and for no-answer calls, both to ' + to + '. On an iPhone the Call Forwarding switch forwards all calls, so use Forward all calls instead if you want that.');
+      }
+    }
+    lines.push('Calls sent to LeadCatcher get a text back and the AI voice pickup when the shop does not answer.');
+    lines.push('Texts sent to the old number stay on the old phone.');
+    return lines.join('\n');
+  }
+
+  // The details to paste in the Twilio port form.
+  function portCopyText(s) {
+    var bill = docMeta(s, 'bill');
+    var loa = docMeta(s, 'loa');
+    var lines = [
+      'Phone number to move: ' + (s.existingNumber || 'not set'),
+      'Shop: ' + s.name,
+      'Phone company that has the number now: ' + (carrierName(s.keepCarrier) || s.keepCarrier || 'not set'),
+      'Name on the phone bill: ' + (s.keepAccountName || s.ownerName || 'not set'),
+      'Service address on the phone bill: ' + (s.keepServiceAddress || s.address || 'not set'),
+      'Account number on the phone bill: ' + (s.keepAccountNumber || 'not set'),
+      'Owner or authorized person: ' + (s.ownerName || 'not set') + (s.email ? ' (' + s.email + ')' : ''),
+      'Phone bill: ' + (bill ? bill.name + ' (' + formatBytes(bill.size) + ')' : 'not added yet'),
+      'Signed LOA: ' + (loa ? loa.name + ' (' + formatBytes(loa.size) + ')' : 'not added yet'),
+    ];
+    return lines.join('\n');
+  }
+
+  function keepDocBox(s, kind, title, hint) {
+    var meta = docMeta(s, kind);
+    return '<div class="keep-doc' + (meta ? ' has' : '') + '" data-keep-drop="' + kind + '" tabindex="0" role="button" aria-label="' + esc(title) + ': drag a file here or click to choose">' +
+      '<div class="keep-doc-icon" aria-hidden="true">' + (meta ? '✓' : '⇩') + '</div>' +
+      '<div class="keep-doc-title">' + esc(title) + '</div>' +
+      (meta
+        ? '<div class="keep-doc-file">' + esc(meta.name) + '</div>' +
+          '<div class="muted small">' + esc(formatBytes(meta.size)) + ' · saved</div>' +
+          '<div class="keep-doc-actions"><button class="btn ghost small" type="button" data-keep-doc-download="' + kind + '">Download</button><button class="btn ghost small danger" type="button" data-keep-doc-remove="' + kind + '">Remove</button></div>'
+        : '<div class="muted small keep-doc-hint">' + hint + '</div>' +
+          '<div class="keep-doc-drop">Drop a file here, or click</div>') +
+    '</div>';
+  }
+
   function keepPortHtml(s, c) {
     var n = s.existingNumber || '';
     var stage = s.portStage || '';
@@ -511,7 +628,7 @@
     var ringBlocked = !s.phone || sameNumber(s.phone, n);
     var h = '';
     if (s.oldNumberConnected) {
-      h += '<div class="keep-result ok"><strong>Done: ' + esc(n) + ' runs through LeadCatcher.</strong>' +
+      h += '<div class="keep-result ok"><strong>Done: ' + esc(formatNanp(n)) + ' runs through LeadCatcher.</strong>' +
         '<p>' + (s.ringFirst !== false
           ? 'Calls to this number ring ' + esc(s.phone) + ' first. If nobody answers, the caller gets a text back and the AI voice pickup.'
           : (s.ringFirstBlocked || !s.phone
@@ -529,28 +646,29 @@
     }
     h += '<ol class="keep-steps">';
     h += '<li class="keep-step' + (stage === 'collecting' || stage === '' ? ' active' : ' done') + '">' +
-      '<div class="keep-step-title">1. Get the shop\'s papers</div>' +
-      '<p class="small">Ask the owner for:</p><ul class="small keep-list">' +
-        '<li>The phone company that has the number now.</li>' +
-        '<li>The newest phone bill, or a Customer Service Record from the carrier.</li>' +
-        '<li>A signed Letter of Authorization. <a href="' + LOA_URL + '" target="_blank" rel="noopener">Canadian LOA form (PDF)</a>.</li>' +
-        '<li>The account number and account PIN, if the carrier asks for them. The owner gives these to Twilio directly. Do not save the PIN here.</li>' +
-      '</ul>' +
+      '<div class="keep-step-title">1. Add the shop\'s papers</div>' +
+      '<p class="small">Drag a file onto a box, or click a box to choose a file. PDF or photo, up to 5 MB.</p>' +
+      '<div class="keep-doc-grid">' +
+        keepDocBox(s, 'bill', 'Latest phone bill', 'The newest bill from the phone company. It must show the account number, name, and service address.') +
+        keepDocBox(s, 'loa', 'Signed LOA', 'The owner signs the <a href="' + LOA_URL + '" target="_blank" rel="noopener">Canadian LOA form (PDF)</a> and dates it in the last 30 days.') +
+      '</div>' +
       '<div class="form-grid keep-form">' +
         '<label>Phone company<select id="keepCarrier" class="select">' + carrierOptions(s.keepCarrier || '') + '</select></label>' +
+        '<label>Name on the phone bill<input id="keepAccountName" maxlength="120" value="' + esc(s.keepAccountName || s.ownerName || s.name || '') + '" placeholder="Owner name or business name"></label>' +
         '<label>Service address on the phone bill<input id="keepAddress" maxlength="200" value="' + esc(s.keepServiceAddress || s.address || '') + '" placeholder="123 Main St, Courtenay, BC"></label>' +
+        '<label>Account number on the bill<input id="keepAccountNum" maxlength="60" value="' + esc(s.keepAccountNumber || '') + '" placeholder="From the bill"></label>' +
       '</div>' +
-      '<p class="muted small">The owner name and address must match the phone bill exactly. A PO box will not work.</p>' +
-      '<div class="row">' +
-        '<button class="btn ghost small" type="button" data-keep-save-port>Save papers info</button>' +
-        (c.twilio ? '<button class="btn ghost small" type="button" data-keep-check>' + (check ? 'Check again' : 'Check if it can move') + '</button>' : '') +
-      '</div>';
+      '<p class="muted small">The name and address must match the phone bill exactly. A PO box will not work. Each box saves when you leave it. <span id="keepSaved" class="keep-saved"></span></p>' +
+      '<p class="muted small">The owner gives the account PIN to Twilio directly. Never save the PIN here.</p>' +
+      (c.twilio ? '<button class="btn ghost small" type="button" data-keep-check>' + (check ? 'Check again' : 'Check if it can move') + '</button>' : '');
     if (check) {
-      if (check.portable) {
+      if (check.portable && check.manual) {
+        h += '<div class="keep-result ok"><strong>Yes, this number can move to LeadCatcher.</strong> Twilio moves Canadian numbers by hand, so the app cannot start the request for you. Step 2 shows where to send it.</div>';
+      } else if (check.portable) {
         h += '<div class="keep-result ok"><strong>Yes, this number can move to LeadCatcher.</strong>' +
           (check.alreadyInTwilio ? ' Twilio already has this number on your account. Go to step 4.' : (check.pinRequired ? ' The carrier may ask for the account number and PIN.' : '')) + '</div>';
       } else {
-        h += '<div class="keep-result bad"><strong>Twilio says this number cannot move.</strong>' + (check.reason ? ' Reason: ' + esc(check.reason) + '.' : '') + ' Pick Forward calls above instead.</div>';
+        h += '<div class="keep-result bad"><strong>Twilio says this number cannot move.</strong>' + (check.reason ? ' Reason: ' + esc(portReasonText(check.reason)) + '.' : '') + ' Pick Forward all calls above instead.</div>';
       }
     } else if (!c.twilio) {
       h += '<p class="muted small">Connect Twilio first to check and move the number. You can still get the papers ready.</p>';
@@ -558,10 +676,26 @@
     h += '</li>';
     var sent = stage === 'submitted' || stage === 'waiting';
     var rejected = stage === 'rejected';
+    var tollFree = isTollFree(n);
+    var billDoc = docMeta(s, 'bill');
+    var loaDoc = docMeta(s, 'loa');
     h += '<li class="keep-step' + (stage === 'collecting' ? ' active' : (sent || rejected ? ' done' : '')) + '">' +
       '<div class="keep-step-title">2. Send the move request to Twilio</div>' +
-      '<p class="small">Open <a href="' + TWILIO_PORT_URL + '" target="_blank" rel="noopener">Twilio Console → Port and host</a> (menu: <strong>Communications → Numbers &amp; senders → Port and host</strong>). Start a port-in for <strong>' + esc(n) + '</strong> and upload the bill and the signed Letter of Authorization.</p>' +
-      '<p class="muted small">Twilio usually takes 5–15 days. It can take up to 4 weeks if the old carrier rejects the request. Keep the old phone service on until the move is done. Do not cancel it.</p>';
+      '<p class="small">' + (tollFree
+        ? 'Open <a href="' + TWILIO_PORT_URL + '" target="_blank" rel="noopener">Twilio Console → Port and host</a> and start a port-in for <strong>' + esc(n) + '</strong>.'
+        : 'Canadian local and mobile numbers move by hand. Open the <a href="' + INTL_PORT_FORM_URL + '" target="_blank" rel="noopener">Twilio international port form</a> and start a port request for <strong>' + esc(n) + '</strong>.') +
+      ' Attach the phone bill and the signed LOA from step 1. Use the service address on the phone bill, not a PO box.</p>' +
+      '<p class="muted small">Twilio checks the request in about 1 business day, then asks the old carrier. It usually takes 5–15 days. It can take up to 4 weeks if the carrier rejects it. Keep the old phone service on until the move is done. Do not cancel it. Twilio may ask the owner for the account PIN.</p>' +
+      '<div class="row">' +
+        '<button class="btn ghost small" type="button" data-keep-copy-port>Copy port details</button>' +
+        '<a class="btn ghost small" href="' + (tollFree ? TWILIO_PORT_URL : INTL_PORT_FORM_URL) + '" target="_blank" rel="noopener">Open Twilio port form</a>' +
+      '</div>' +
+      (billDoc || loaDoc
+        ? '<div class="row keep-attach-row"><span class="muted small">Attach in Twilio:</span>' +
+            (billDoc ? '<button class="btn ghost small" type="button" data-keep-doc-download="bill">Download bill</button>' : '') +
+            (loaDoc ? '<button class="btn ghost small" type="button" data-keep-doc-download="loa">Download LOA</button>' : '') +
+          '</div>'
+        : '<p class="muted small">Add the bill and the signed LOA in step 1 so you have them ready to attach.</p>');
     if (sent) h += '<span class="badge info">Request sent to Twilio</span>';
     else if (rejected) h += '<button class="btn small" type="button" data-keep-port-stage="submitted">I sent the request again</button>';
     else h += '<button class="btn small" type="button" data-keep-port-stage="submitted">I sent the request to Twilio</button>';
@@ -578,7 +712,7 @@
     h += '<li class="keep-step' + (sent ? ' active' : '') + '">' +
       '<div class="keep-step-title">4. Connect the number to LeadCatcher</div>' +
       '<p class="small">When the move is finished, the number shows up on your Twilio account. Click this button. The app finds the number and points its calls and texts to this shop. The old number becomes the shop\'s LeadCatcher number. Calls then ring the shop phone first, unless the shop phone is the same number.</p>' +
-      '<button class="btn small" type="button" data-keep-attach' + (sent && c.twilio ? '' : ' disabled') + '>Connect ' + esc(n) + ' to LeadCatcher</button>' +
+      '<button class="btn small" type="button" data-keep-attach' + (sent && c.twilio ? '' : ' disabled') + '>Connect ' + esc(formatNanp(n)) + ' to LeadCatcher</button>' +
       (!c.twilio ? '<p class="muted small">Connect Twilio first.</p>' : (!sent ? '<p class="muted small">Send the request to Twilio first (step 2).</p>' : '<p class="muted small">If Twilio says it does not have the number yet, wait a few minutes and try again.</p>')) +
     '</li></ol>';
     return h;
@@ -587,13 +721,14 @@
   function keepForwardHtml(s, c, mode) {
     var h = '';
     if (!s.twilioNumber) {
-      return '<p class="small">First get a LeadCatcher number for this shop. Calls will forward to it.</p>' +
+      return '<p class="small">First get a LeadCatcher number for this shop. Calls on ' + esc(s.existingNumber) + ' will forward to it.</p>' +
         '<button class="btn small" type="button" data-keep-getnumber' + (c.twilio ? '' : ' disabled') + '>Get LeadCatcher number</button>' +
-        (!c.twilio ? '<p class="muted small">Connect Twilio first: add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN on Render.</p>' : '<p class="muted small">About $1–2 a month on your Twilio account, plus small use fees. The app sets it up.</p>');
+        (!c.twilio ? '<p class="muted small">Connect Twilio first: add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN on Render.</p>' : '<p class="muted small">One click. The app buys a Canadian number for this shop (about $1–2 a month on your Twilio account, plus small use fees) and connects it.</p>');
     }
     h += '<p class="small">Forward calls to the shop\'s LeadCatcher number:</p>' + codeRow(s.twilioNumber);
     h += '<label class="inline-label keep-carrier">Phone company<select id="keepCarrier" class="select">' + carrierOptions(s.keepCarrier || '') + '</select></label>';
     h += '<div id="keepFwdSteps">' + forwardStepsHtml(s, mode, s.keepCarrier || '') + '</div>';
+    h += '<div class="row keep-copy-row"><button class="btn ghost small" type="button" data-keep-copy-steps>Copy steps for the shop owner</button><span class="muted small">Copies a short message with the number and codes. You send it to the shop.</span></div>';
     var phoneIsForwarded = !!(s.phone && s.existingNumber && sameNumber(s.phone, s.existingNumber));
     if (mode === 'forward_all') {
       if (phoneIsForwarded || !s.phone) {
@@ -612,7 +747,7 @@
       }
     }
     if (s.forwardOn) {
-      h += '<div class="keep-result ok"><strong>Forwarding is on for ' + esc(s.existingNumber) + '.</strong> Test it from another phone now. Call the old number. ' +
+      h += '<div class="keep-result ok"><strong>Forwarding is on for ' + esc(formatNanp(s.existingNumber)) + '.</strong> Test it from another phone now. Call the old number. ' +
         (mode === 'forward_all'
           ? (s.ringFirst !== false && !phoneIsForwarded && s.phone ? 'The shop phone should ring first. Let it ring to hear the AI.' : 'The AI should answer at once.')
           : 'Let the shop phone ring without answering. LeadCatcher should answer and send a text.') +
@@ -632,32 +767,93 @@
   function openKeep(id) {
     keepShopId = id;
     attachNote = null;
+    keepDocPickKind = null;
+    endKeepDrag();
     renderKeep();
     $('keepModal').hidden = false;
   }
   function closeKeep() {
     $('keepModal').hidden = true;
     keepShopId = null;
+    keepDocPickKind = null;
+    endKeepDrag();
+  }
+  function refreshKeepChip() {
+    var input = $('keepNumber');
+    var chip = document.querySelector('#keepModal [data-keep-drag]');
+    if (!input || !chip) return;
+    var v = input.value.trim();
+    var ok = validNanp(v);
+    chip.classList.toggle('off', !ok);
+    if (ok) chip.setAttribute('draggable', 'true'); else chip.removeAttribute('draggable');
+    var label = chip.querySelector('strong');
+    if (label) label.textContent = ok ? formatNanp(v) : 'Type the number first';
+    var hint = chip.querySelector('.keep-drag-hint');
+    if (hint) hint.textContent = ok ? 'Drag me' : '';
+  }
+  async function applyKeepPlan(plan, number, btn) {
+    var s = keepShop();
+    if (!s) return;
+    var inputVal = $('keepNumber') ? $('keepNumber').value.trim() : '';
+    var numVal = validNanp(number) ? String(number).trim() : inputVal;
+    if (!validNanp(numVal)) { toast('Enter the number customers call today first. Include the area code.'); return; }
+    var body = { keepPlan: plan };
+    if (numVal !== (s.existingNumber || '')) body.existingNumber = numVal;
+    if (plan === s.keepPlan && !body.existingNumber) {
+      var same = document.querySelector('#keepModal .keep-detail');
+      if (same && typeof same.scrollIntoView === 'function') same.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      await api('/api/shops/' + encodeURIComponent(s.id) + '/keep', { method: 'PATCH', body: body });
+      attachNote = null;
+      await fetchState();
+      toast(planTitle(plan) + ' selected');
+      var detail = document.querySelector('#keepModal .keep-detail');
+      if (detail && typeof detail.scrollIntoView === 'function') detail.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      var sh = keepShop();
+      if (plan === 'port' && sh && state.config && state.config.twilio && validNanp(sh.existingNumber) && !sh.portCheck) {
+        await runPortCheck(sh, null);
+      }
+    } catch (err) {
+      if (btn) btn.disabled = false;
+      if (err.message !== 'locked') toast(err.message);
+    }
   }
   function renderKeep() {
     if (!keepShopId) return;
     var s = keepShop();
     if (!s) { closeKeep(); return; }
     var c = state.config || {};
-    $('keepTitle').textContent = 'Use the current number: ' + s.name;
-    $('keepSub').textContent = 'Existing customers keep the number they know. Pick one way to connect it to LeadCatcher. The shop installs nothing.';
-    var h = '<div class="keep-number-row"><label class="inline-label">Number customers call today<input id="keepNumber" maxlength="40" value="' + esc(s.existingNumber || s.phone || '') + '" placeholder="(250) 555-0142"></label><button class="btn ghost small" type="button" data-keep-save-number>Save number</button></div>';
-    h += '<div class="keep-options">' + KEEP_OPTIONS.map(function (o) {
+    var shown = s.existingNumber || s.phone || '';
+    var okNum = validNanp(shown);
+    $('keepTitle').textContent = 'Keep their number: ' + s.name;
+    $('keepSub').textContent = 'Drag the shop\'s number onto a way below, or click a way. The shop installs nothing and keeps its phone.';
+    var h = '';
+    h += '<div class="keep-number-card">' +
+      '<label class="keep-number-label">Number customers call today<input id="keepNumber" maxlength="40" inputmode="tel" autocomplete="off" value="' + esc(shown) + '" placeholder="(250) 555-0142"></label>' +
+      '<div class="keep-drag-row">' +
+        '<div class="keep-drag' + (okNum ? '' : ' off') + '"' + (okNum ? ' draggable="true"' : '') + ' data-keep-drag title="Drag the number onto a way">' +
+          '<span class="keep-grip" aria-hidden="true">⠿</span>' +
+          '<strong>' + (okNum ? esc(formatNanp(shown)) : 'Type the number first') + '</strong>' +
+          '<span class="keep-drag-hint">' + (okNum ? 'Drag me' : '') + '</span>' +
+        '</div>' +
+        '<span class="muted small">Drag the number onto a way below, or click a way. It saves by itself.</span>' +
+      '</div>' +
+    '</div>';
+    h += '<div class="keep-options" id="keepOptions">' + KEEP_OPTIONS.map(function (o) {
       var active = s.keepPlan === o.id;
       return '<button type="button" class="keep-option' + (active ? ' active' : '') + '" data-keep-plan="' + esc(o.id) + '">' +
-        '<span class="keep-option-title">' + esc(o.title) + '</span>' +
+        '<span class="keep-option-head"><span class="keep-option-title">' + esc(o.title) + '</span>' + (active ? '<span class="keep-option-check" aria-label="Selected">✓</span>' : '') + '</span>' +
         '<span class="keep-option-tag">' + esc(o.tag) + '</span>' +
         '<span class="keep-option-desc">' + esc(o.desc) + '</span>' +
+        '<span class="keep-option-drop">Drop the number here</span>' +
       '</button>';
     }).join('') + '</div>';
     if (s.keepPlan === 'port') h += '<div class="keep-detail">' + keepPortHtml(s, c) + '</div>';
     else if (s.keepPlan === 'forward_all' || s.keepPlan === 'forward_missed') h += '<div class="keep-detail">' + keepForwardHtml(s, c, s.keepPlan) + '</div>';
-    else h += '<p class="muted small keep-pick">Pick one of the three ways above. You can change it later.</p>';
+    else h += '<p class="muted small keep-pick">Drag the number onto a way above, or click a way. You can change it later.</p>';
     $('keepBody').innerHTML = h;
   }
 
@@ -1218,60 +1414,204 @@
 
   // ---------------------------------------------------------- keep number events
 
+  function flashKeepSaved() {
+    var el = $('keepSaved');
+    if (!el) return;
+    el.textContent = 'Saved';
+    clearTimeout(el._timer);
+    el._timer = setTimeout(function () { var cur = $('keepSaved'); if (cur) cur.textContent = ''; }, 1800);
+  }
+
+  async function saveKeepField(body) {
+    var s = keepShop();
+    if (!s) return;
+    try {
+      await api('/api/shops/' + encodeURIComponent(s.id) + '/keep', { method: 'PATCH', body: body });
+      flashKeepSaved();
+    } catch (err) { if (err.message !== 'locked') toast(err.message); }
+  }
+
+  // Save any typed field before a paper upload re-draws the modal.
+  async function flushKeepFields() {
+    var s = keepShop();
+    if (!s) return;
+    var body = {};
+    if ($('keepCarrier') && $('keepCarrier').value !== (s.keepCarrier || '')) body.keepCarrier = $('keepCarrier').value;
+    if ($('keepAddress') && $('keepAddress').value.trim() !== (s.keepServiceAddress || '')) body.keepServiceAddress = $('keepAddress').value.trim();
+    if ($('keepAccountName') && $('keepAccountName').value.trim() !== (s.keepAccountName || '')) body.keepAccountName = $('keepAccountName').value.trim();
+    if ($('keepAccountNum') && $('keepAccountNum').value.trim() !== (s.keepAccountNumber || '')) body.keepAccountNumber = $('keepAccountNum').value.trim();
+    if ($('keepNumber')) {
+      var nv = $('keepNumber').value.trim();
+      if (validNanp(nv) && nv !== (s.existingNumber || '') && !sameNumber(nv, s.existingNumber || '')) body.existingNumber = nv;
+    }
+    if (!Object.keys(body).length) return;
+    try {
+      await api('/api/shops/' + encodeURIComponent(s.id) + '/keep', { method: 'PATCH', body: body });
+      Object.assign(s, body);
+    } catch (err) { if (err.message !== 'locked') toast(err.message); }
+  }
+
+  async function runPortCheck(s, btn) {
+    if (!s) return;
+    var oldText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = 'Checking...'; }
+    try {
+      var chk = await api('/api/shops/' + encodeURIComponent(s.id) + '/keep/check', { method: 'POST', body: {} });
+      toast(chk.check.portable ? (chk.check.manual ? 'This number can move: Twilio does it by hand' : 'This number can move to LeadCatcher') : 'Twilio says this number cannot move');
+      await fetchState();
+    } catch (err) {
+      if (btn) { btn.disabled = false; btn.textContent = oldText; }
+      if (err.message !== 'locked') toast(err.message);
+    }
+  }
+
+  function readAsDataUrl(file) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () { resolve(String(fr.result || '')); };
+      fr.onerror = function () { reject(new Error('Could not read the file. Try again.')); };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  // Shrink a large photo in the browser so it fits the upload limit.
+  function shrinkImage(file) {
+    return readAsDataUrl(file).then(function (url) {
+      return new Promise(function (resolve, reject) {
+        var img = new Image();
+        img.onload = function () {
+          var tries = [[2200, 0.82], [1800, 0.7], [1500, 0.6], [1200, 0.5]];
+          for (var i = 0; i < tries.length; i++) {
+            var max = tries[i][0];
+            var scale = Math.min(1, max / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+            var w = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+            var h = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+            var canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            var ctx = canvas.getContext('2d');
+            if (!ctx) continue;
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            var out = canvas.toDataURL('image/jpeg', tries[i][1]);
+            if (out && out.indexOf('data:image/jpeg') === 0 && Math.floor((out.length - out.indexOf(',') - 1) * 0.75) <= KEEP_DOC_MAX) {
+              resolve({ name: String(file.name || 'paper').replace(/\.[a-zA-Z0-9]+$/, '') + '.jpg', data: out });
+              return;
+            }
+          }
+          reject(new Error('The file is too large. Use a file under 5 MB.'));
+        };
+        img.onerror = function () { reject(new Error('Could not read this photo. Save it as JPG or PDF and try again.')); };
+        img.src = url;
+      });
+    });
+  }
+
+  function prepareKeepUpload(file) {
+    var name = String(file.name || 'paper');
+    var type = String(file.type || '');
+    if (!file.size) return Promise.reject(new Error('The file is empty.'));
+    var okType = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'].indexOf(type) >= 0 || /\.(pdf|jpe?g|png|webp|heic|heif)$/i.test(name);
+    if (!okType) return Promise.reject(new Error('Use a PDF or a photo of the paper (JPG, PNG, WEBP, HEIC).'));
+    if (file.size > KEEP_DOC_MAX) {
+      if (type.indexOf('image/') === 0 || /\.(jpe?g|png|webp|heic|heif)$/i.test(name)) return shrinkImage(file);
+      return Promise.reject(new Error('The file is too large. Use a file under 5 MB.'));
+    }
+    return readAsDataUrl(file).then(function (url) { return { name: name, data: url }; });
+  }
+
+  async function uploadKeepDoc(kind, file) {
+    var s = keepShop();
+    if (!s || !file) return;
+    var box = document.querySelector('#keepModal [data-keep-drop="' + kind + '"]');
+    if (box) { box.classList.add('busy'); var drop = box.querySelector('.keep-doc-drop'); if (drop) drop.textContent = 'Saving...'; }
+    await flushKeepFields();
+    prepareKeepUpload(file).then(function (out) {
+      return api('/api/shops/' + encodeURIComponent(s.id) + '/keep/doc/' + kind, { method: 'PUT', body: { name: out.name, data: out.data } });
+    }).then(function () {
+      toast(kind === 'bill' ? 'Phone bill saved' : 'Signed LOA saved');
+      return fetchState();
+    }).catch(function (err) {
+      if (err.message !== 'locked') toast(err.message);
+      if (box) { box.classList.remove('busy'); var d = box.querySelector('.keep-doc-drop'); if (d) d.textContent = 'Drop a file here, or click'; }
+    });
+  }
+
+  async function downloadKeepDoc(kind) {
+    var s = keepShop();
+    if (!s) return;
+    try {
+      var doc = await api('/api/shops/' + encodeURIComponent(s.id) + '/keep/doc/' + kind);
+      var bin = atob(doc.data || '');
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      var blob = new Blob([bytes], { type: doc.type || 'application/octet-stream' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = doc.name || (kind === 'bill' ? 'phone-bill' : 'signed-loa');
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+    } catch (err) { if (err.message !== 'locked') toast(err.message); }
+  }
+
+  function pickKeepFile(kind) {
+    keepDocPickKind = kind;
+    var picker = $('keepFileInput');
+    if (picker) { picker.value = ''; picker.click(); }
+  }
+
   $('keepModal').addEventListener('click', async function (e) {
     if (e.target.closest('[data-close-keep]')) { closeKeep(); return; }
-    var btn = e.target.closest('button');
     var s = keepShop();
-    if (!btn || !s) return;
+    if (!s) return;
     var shopPath = '/api/shops/' + encodeURIComponent(s.id) + '/keep';
+
+    // Click a paper box to choose a file.
+    var dropBox = e.target.closest('[data-keep-drop]');
+    if (dropBox && !e.target.closest('button') && !e.target.closest('a')) {
+      pickKeepFile(dropBox.getAttribute('data-keep-drop'));
+      return;
+    }
+
+    var btn = e.target.closest('button');
+    if (!btn) return;
 
     if (btn.hasAttribute('data-keep-plan')) {
       var plan = btn.getAttribute('data-keep-plan');
       var numVal = $('keepNumber') ? $('keepNumber').value.trim() : '';
-      if (!validNanp(numVal)) { toast('Enter the number customers call today first. Include the area code.'); return; }
-      var planBody = { keepPlan: plan };
-      if (numVal !== (s.existingNumber || '')) planBody.existingNumber = numVal;
-      if (plan === s.keepPlan && !planBody.existingNumber) return;
+      applyKeepPlan(plan, numVal, btn);
+      return;
+    }
+    if (btn.hasAttribute('data-keep-doc-download')) {
+      downloadKeepDoc(btn.getAttribute('data-keep-doc-download'));
+      return;
+    }
+    if (btn.hasAttribute('data-keep-doc-remove')) {
+      var rk = btn.getAttribute('data-keep-doc-remove');
+      if (!confirm('Remove the ' + (rk === 'bill' ? 'phone bill' : 'signed LOA') + ' from this shop?')) return;
       btn.disabled = true;
       try {
-        await api(shopPath, { method: 'PATCH', body: planBody });
-        attachNote = null;
+        await api('/api/shops/' + encodeURIComponent(s.id) + '/keep/doc/' + rk, { method: 'DELETE' });
+        toast('File removed');
         await fetchState();
       } catch (err) { btn.disabled = false; if (err.message !== 'locked') toast(err.message); }
       return;
     }
-    if (btn.hasAttribute('data-keep-save-number')) {
-      var v = $('keepNumber') ? $('keepNumber').value.trim() : '';
-      if (!validNanp(v)) { toast('Enter the full phone number with the area code.'); return; }
-      btn.disabled = true;
-      try {
-        await api(shopPath, { method: 'PATCH', body: { existingNumber: v } });
-        attachNote = null;
-        toast('Number saved');
-        await fetchState();
-      } catch (err) { btn.disabled = false; if (err.message !== 'locked') toast(err.message); }
+    if (btn.hasAttribute('data-keep-copy-steps')) {
+      if (!s.keepCarrier) { toast('Choose the phone company first.'); return; }
+      copyText(forwardCopyText(s, s.keepPlan)).then(function () { toast('Steps copied: paste them in a text or email to the shop owner'); }).catch(function () { toast('Copy failed'); });
       return;
     }
-    if (btn.hasAttribute('data-keep-save-port')) {
-      var carrierEl = $('keepCarrier');
-      var addrEl = $('keepAddress');
-      btn.disabled = true;
-      try {
-        await api(shopPath, { method: 'PATCH', body: { keepCarrier: carrierEl ? carrierEl.value : '', keepServiceAddress: addrEl ? addrEl.value.trim() : '' } });
-        toast('Papers info saved');
-        await fetchState();
-      } catch (err) { btn.disabled = false; if (err.message !== 'locked') toast(err.message); }
+    if (btn.hasAttribute('data-keep-copy-port')) {
+      copyText(portCopyText(s)).then(function () { toast('Port details copied: paste them in the Twilio form'); }).catch(function () { toast('Copy failed'); });
       return;
     }
     if (btn.hasAttribute('data-keep-check')) {
-      var oldCheck = btn.textContent;
-      btn.disabled = true;
-      btn.textContent = 'Checking...';
-      try {
-        var chk = await api(shopPath + '/check', { method: 'POST', body: {} });
-        toast(chk.check.portable ? 'This number can move to LeadCatcher' : 'Twilio says this number cannot move');
-        await fetchState();
-      } catch (err) { btn.disabled = false; btn.textContent = oldCheck; if (err.message !== 'locked') toast(err.message); }
+      runPortCheck(s, btn);
       return;
     }
     if (btn.hasAttribute('data-keep-port-stage')) {
@@ -1327,17 +1667,126 @@
   });
 
   $('keepModal').addEventListener('change', async function (e) {
-    if (!e.target || e.target.id !== 'keepCarrier') return;
+    var t = e.target;
+    if (!t) return;
     var s = keepShop();
     if (!s) return;
-    var val = e.target.value;
-    s.keepCarrier = val;
-    var box = $('keepFwdSteps');
-    if (box) box.innerHTML = forwardStepsHtml(s, s.keepPlan, val);
-    if (val) {
+    if (t.id === 'keepNumber') {
+      var v = t.value.trim();
+      if (v && !validNanp(v)) { toast('Enter the full phone number with the area code.'); return; }
+      if (!v || v === (s.existingNumber || '') || sameNumber(v, s.existingNumber || '')) { refreshKeepChip(); return; }
       try {
-        await api('/api/shops/' + encodeURIComponent(s.id) + '/keep', { method: 'PATCH', body: { keepCarrier: val } });
+        await api('/api/shops/' + encodeURIComponent(s.id) + '/keep', { method: 'PATCH', body: { existingNumber: v } });
+        attachNote = null;
+        toast('Number saved');
+        await fetchState();
       } catch (err) { if (err.message !== 'locked') toast(err.message); }
+      return;
+    }
+    if (t.id === 'keepCarrier') {
+      s.keepCarrier = t.value;
+      if (s.keepPlan === 'forward_all' || s.keepPlan === 'forward_missed') {
+        var box = $('keepFwdSteps');
+        if (box) box.innerHTML = forwardStepsHtml(s, s.keepPlan, t.value);
+      }
+      saveKeepField({ keepCarrier: t.value });
+      return;
+    }
+    if (t.id === 'keepAddress') { s.keepServiceAddress = t.value.trim(); saveKeepField({ keepServiceAddress: t.value.trim() }); return; }
+    if (t.id === 'keepAccountName') { s.keepAccountName = t.value.trim(); saveKeepField({ keepAccountName: t.value.trim() }); return; }
+    if (t.id === 'keepAccountNum') { s.keepAccountNumber = t.value.trim(); saveKeepField({ keepAccountNumber: t.value.trim() }); return; }
+  });
+
+  // Click a paper box with the keyboard.
+  $('keepModal').addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    var box = e.target.closest && e.target.closest('[data-keep-drop]');
+    if (!box || e.target.closest('button') || e.target.closest('a')) return;
+    e.preventDefault();
+    pickKeepFile(box.getAttribute('data-keep-drop'));
+  });
+
+  $('keepFileInput').addEventListener('change', function () {
+    var f = this.files && this.files[0];
+    var kind = keepDocPickKind;
+    keepDocPickKind = null;
+    this.value = '';
+    if (f && kind) uploadKeepDoc(kind, f);
+  });
+
+  // Typing the number updates the drag chip at once.
+  $('keepModal').addEventListener('input', function (e) {
+    if (e.target && e.target.id === 'keepNumber') refreshKeepChip();
+  });
+
+  // Drag the number chip onto one of the three ways.
+  function endKeepDrag() {
+    keepDragging = false;
+    keepDraggingText = false;
+    var chip = document.querySelector('#keepModal [data-keep-drag]');
+    if (chip) chip.classList.remove('dragging');
+    var opts = $('keepOptions');
+    if (opts) opts.classList.remove('dragging');
+    document.querySelectorAll('#keepModal .drop-hover').forEach(function (x) { x.classList.remove('drop-hover'); });
+  }
+  $('keepModal').addEventListener('dragstart', function (e) {
+    var chip = e.target.closest && e.target.closest('[data-keep-drag]');
+    if (!chip || chip.classList.contains('off')) { e.preventDefault(); return; }
+    var v = $('keepNumber') ? $('keepNumber').value.trim() : '';
+    if (!validNanp(v)) { e.preventDefault(); return; }
+    keepDragging = true;
+    keepDraggingText = true;
+    try {
+      e.dataTransfer.effectAllowed = 'copy';
+      e.dataTransfer.setData('text/plain', v);
+    } catch (err) {}
+    chip.classList.add('dragging');
+    var opts = $('keepOptions');
+    if (opts) opts.classList.add('dragging');
+  });
+  $('keepModal').addEventListener('dragend', function () {
+    endKeepDrag();
+  });
+  $('keepModal').addEventListener('dragover', function (e) {
+    var opt = e.target.closest && e.target.closest('[data-keep-plan]');
+    if (opt && keepDraggingText) {
+      e.preventDefault();
+      try { e.dataTransfer.dropEffect = 'copy'; } catch (err) {}
+      document.querySelectorAll('#keepModal .keep-option.drop-hover').forEach(function (x) { if (x !== opt) x.classList.remove('drop-hover'); });
+      opt.classList.add('drop-hover');
+      return;
+    }
+    var box = e.target.closest && e.target.closest('[data-keep-drop]');
+    if (box && !keepDraggingText) {
+      e.preventDefault();
+      try { e.dataTransfer.dropEffect = 'copy'; } catch (err) {}
+      box.classList.add('drop-hover');
+    }
+  });
+  $('keepModal').addEventListener('dragleave', function (e) {
+    var box = e.target.closest && e.target.closest('[data-keep-drop]');
+    if (box && !(e.relatedTarget && box.contains(e.relatedTarget))) box.classList.remove('drop-hover');
+    var opt = e.target.closest && e.target.closest('[data-keep-plan]');
+    if (opt && !(e.relatedTarget && opt.contains(e.relatedTarget))) opt.classList.remove('drop-hover');
+  });
+  $('keepModal').addEventListener('drop', function (e) {
+    var opt = e.target.closest && e.target.closest('[data-keep-plan]');
+    if (opt && keepDraggingText) {
+      e.preventDefault();
+      var num = '';
+      try { num = e.dataTransfer.getData('text/plain') || ''; } catch (err) {}
+      var plan = opt.getAttribute('data-keep-plan');
+      var typed = $('keepNumber') ? $('keepNumber').value.trim() : '';
+      endKeepDrag();
+      applyKeepPlan(plan, validNanp(num) ? num : typed, null);
+      return;
+    }
+    var box = e.target.closest && e.target.closest('[data-keep-drop]');
+    if (box) {
+      e.preventDefault();
+      box.classList.remove('drop-hover');
+      var files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length) uploadKeepDoc(box.getAttribute('data-keep-drop'), files[0]);
     }
   });
 
