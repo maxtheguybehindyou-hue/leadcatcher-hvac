@@ -60,20 +60,26 @@
     <section id="tab-testing" class="tab-panel" hidden>
       <div class="panel test-panel">
         <h2>Test the chat</h2>
-        <p class="muted small">Messages go to the live demo shop. Visitors see the same chat.</p>
+        <p class="muted small">Messages go to the live demo shop. Pick the channel you want to test.</p>
+        <div class="seg" id="channelRow" role="group" aria-label="Chat channel">
+          <button type="button" class="seg-btn active" data-channel="webchat">Website chat</button>
+          <button type="button" class="seg-btn" data-channel="sms">Text message (SMS)</button>
+        </div>
+        <p class="muted small" id="channelNote">Website chat asks for the problem, name, phone, and address.</p>
         <div class="quick" id="quickRow"></div>
         <div id="testLog" class="test-log" aria-live="polite"></div>
         <form id="testForm" class="test-form">
           <input id="testInput" maxlength="1000" placeholder="Type a visitor message…" autocomplete="off">
           <button class="btn" type="submit" id="testSend">Send</button>
         </form>
-        <p class="muted small">If a reply takes 15 seconds or more, the AI was slow and the chat used the guided questions. The lead is still saved.</p>
+        <p class="muted small">If the AI is slow or off, the chat uses the warm guided questions. The lead is still saved.</p>
       </div>
       <div class="panel">
         <h2>What to try</h2>
         <ol class="steps">
           <li><strong>Normal lead:</strong> "My furnace stopped working" → "Mike" → "250-555-0199" → "123 Main St" → "Yes, it's urgent". Open <strong>Leads</strong>: the lead is saved with an URGENT flag.</li>
           <li><strong>Emergency:</strong> "I smell gas". The chat tells the person to leave and call 911, and flags the lead URGENT.</li>
+          <li><strong>Text message:</strong> switch to <strong>Text message (SMS)</strong>. The caller number is known, so the assistant does not ask for a phone. Try: "My furnace stopped working" → "Mike" → "123 Main St" → "Yes, it's urgent".</li>
           <li><strong>Slow AI:</strong> watch the reply time. At 15 seconds the guided questions take over.</li>
         </ol>
         <div class="row">
