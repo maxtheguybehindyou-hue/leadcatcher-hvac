@@ -7,8 +7,16 @@
   var sheetLeadId = null;
   var testSession = 'dash-test-' + Date.now();
   var testBusy = false;
+  var testChannel = 'webchat';
 
-  var QUICK = ['My furnace stopped working', 'I smell gas', 'Mike', '250-555-0199', '123 Main St', "Yes, it's urgent"];
+  var QUICK = {
+    webchat: ['My furnace stopped working', 'I smell gas', 'Mike', '250-555-0199', '123 Main St', "Yes, it's urgent"],
+    sms: ['My furnace stopped working', 'I smell gas', 'Mike', '123 Main St', "Yes, it's urgent"],
+  };
+  var CHANNEL_NOTE = {
+    webchat: 'Website chat asks for the problem, name, phone, and address.',
+    sms: 'Text message mode uses the same assistant as phone texts. The caller number is known, so it does not ask for a phone. Real customer texts start when Twilio is connected (Status tab).',
+  };
 
   var SCRIPTS = [
     {
@@ -33,7 +41,7 @@
     },
     {
       title: 'Follow-up email',
-      text: 'Subject: The chat helper we talked about — 2-minute demo\n\nHi [Name],\n\nThanks for the call. Here is the demo: https://leadcatcher-hvac.onrender.com/preview\nTap "Chat with us" and type "My furnace stopped working".\n\nThe chat helper asks visitors for their name, phone, address, and the problem. It saves every lead and flags emergencies. Setup is $199 for the first three shops (normal $400), then $249 a month. 14-day refund.\n\nWant it on your website? Reply "yes" and I will send the one-line code.\n\n[Your name]\n[Your phone] · [your email]',
+      text: 'Subject: The chat helper we talked about — 2-minute demo\n\nHi [Name],\n\nThanks for the call. Here is the demo: https://leadcatcher-hvac.onrender.com/preview\nTap "Chat with us" and type "My furnace stopped working".\n\nThe chat helper asks visitors for their name, phone, address, and the problem. It saves every lead and flags emergencies. Setup is $199 for the first three shops (normal $400), then $249 a month. 14-day refund.\n\nWant it on your website? Reply "yes" and I will send you the one-line code.\n\n[Your name]\n[Your phone] · [your email]',
     },
     {
       title: 'After every call',
@@ -243,9 +251,17 @@
   }
 
   function renderQuick() {
-    $('quickRow').innerHTML = QUICK.map(function (q, i) {
+    var list = QUICK[testChannel] || QUICK.webchat;
+    $('quickRow').innerHTML = list.map(function (q, i) {
       return '<button type="button" data-quick="' + i + '">' + esc(q) + '</button>';
     }).join('');
+  }
+
+  function introText() {
+    if (testChannel === 'sms') {
+      return 'Text test ready. Type the caller message, or tap a quick message. The caller number is known, so the assistant will not ask for a phone.';
+    }
+    return 'Test chat ready. Type a visitor message, or tap one of the quick messages above. Use "Remove test leads" when you are done.';
   }
 
   async function sendTest(text) {
@@ -256,10 +272,12 @@
     addBubble('user', msg);
     var start = performance.now();
     try {
-      var out = await api('/api/widget/demo-shop/message', { method: 'POST', body: { sessionId: testSession, text: msg } });
+      var out = testChannel === 'sms'
+        ? await api('/api/sms-test', { method: 'POST', body: { shopId: 'demo-shop', sessionId: testSession, text: msg } })
+        : await api('/api/widget/demo-shop/message', { method: 'POST', body: { sessionId: testSession, text: msg } });
       var ms = Math.round(performance.now() - start);
       var secs = (ms / 1000).toFixed(1) + 's';
-      var path = ms >= 14000 ? 'guided questions (AI was slow or off)' : 'AI reply';
+      var path = out.emergency ? 'Emergency reply' : (out.guided ? 'Guided reply (AI was slow or off)' : 'AI reply');
       addBubble('bot', out.reply, (out.done ? 'Lead complete · ' : '') + secs + ' · ' + path);
     } catch (err) {
       if (err.message !== 'locked') addBubble('err', 'Could not send: ' + err.message, 'Check that the LeadCatcher app is awake, then try again.');
@@ -291,8 +309,20 @@
     await cleanupTests(true);
     testSession = 'dash-test-' + Date.now();
     $('testLog').innerHTML = '';
-    addBubble('bot', 'Test chat ready. Type a visitor message, or tap one of the quick messages above. Use "Remove test leads" when you are done.');
+    addBubble('bot', introText());
     toast('New test chat started');
+  }
+
+  async function switchChannel(ch) {
+    if (testBusy || ch === testChannel || !QUICK[ch]) return;
+    testChannel = ch;
+    document.querySelectorAll('#channelRow .seg-btn').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-channel') === ch);
+    });
+    $('channelNote').textContent = CHANNEL_NOTE[ch];
+    $('testInput').placeholder = ch === 'sms' ? 'Type a caller message…' : 'Type a visitor message…';
+    renderQuick();
+    await newTestChat();
   }
 
   // ---------------------------------------------------------- tabs + events
@@ -359,7 +389,12 @@
       if (s) copyText(s.text).then(function () { toast('Script copied'); }).catch(function () { toast('Copy failed'); });
     }
     var q = e.target.closest('[data-quick]');
-    if (q) sendTest(QUICK[Number(q.getAttribute('data-quick'))]);
+    if (q) {
+      var list = QUICK[testChannel] || QUICK.webchat;
+      sendTest(list[Number(q.getAttribute('data-quick'))]);
+    }
+    var chBtn = e.target.closest('[data-channel]');
+    if (chBtn) switchChannel(chBtn.getAttribute('data-channel'));
   });
 
   document.addEventListener('keydown', function (e) {
@@ -388,7 +423,7 @@
 
   renderScripts();
   renderQuick();
-  addBubble('bot', 'Test chat ready. Type a visitor message, or tap one of the quick messages above. Use "Remove test leads" when you are done.');
+  addBubble('bot', introText());
   loadStatus(true);
   setInterval(function () {
     if (!document.hidden && currentTab === 'status') loadStatus(true);
