@@ -52,7 +52,7 @@
           <div class="fact"><span class="muted small">Monthly</span><strong>$249</strong><span class="muted small">Core phone service</span></div>
           <div class="fact"><span class="muted small">Add-on</span><strong>+$49</strong><span class="muted small">Website chat, monthly</span></div>
         </div>
-        <p class="muted small"><strong>Main service:</strong> missed-call text back and AI voice pickup. The app is ready. Real calls and texts start when Twilio is connected (about $1–2 a month). <strong>Add-on:</strong> website chat bot. <strong>Not yet:</strong> client logins. Do not promise client logins.</p>
+        <p class="muted small"><strong>Main service:</strong> missed-call text back and AI voice pickup. Text back is free with the Phone Bridge app on the shop's Android phone. AI voice pickup needs Twilio (about $1–2 a month) and is an optional upgrade. <strong>Add-on:</strong> website chat bot. <strong>Not yet:</strong> client logins. Do not promise client logins.</p>
       </div>
       <div id="scriptList" class="script-list"></div>
     </section>
@@ -60,13 +60,13 @@
     <section id="tab-testing" class="tab-panel" hidden>
       <div class="panel test-panel">
         <h2>Test a lead</h2>
-        <p class="muted small">Messages go to the live demo shop. Pick the channel you want to test.</p>
+        <p class="muted small">Messages go to the live demo shop. Pick the channel you want to test. For real texts, turn on the free Phone Bridge app in the dashboard (Shops and Install tabs).</p>
         <div class="seg" id="channelRow" role="group" aria-label="Channel">
           <button type="button" class="seg-btn active" data-channel="sms">Text message (SMS)</button>
           <button type="button" class="seg-btn" data-channel="voice">AI voice pickup</button>
           <button type="button" class="seg-btn" data-channel="webchat">Website chat add-on</button>
         </div>
-        <p class="muted small" id="channelNote">Text message mode uses the same assistant as phone texts. The caller number is known, so it does not ask for a phone. Real customer texts start when Twilio is connected (Status tab).</p>
+        <p class="muted small" id="channelNote">Text message mode uses the same assistant as phone texts. The caller number is known, so it does not ask for a phone. Real customer texts need the free Phone Bridge app or Twilio (Status tab).</p>
         <div class="quick" id="quickRow"></div>
         <div id="testLog" class="test-log" aria-live="polite"></div>
         <form id="testForm" class="test-form">

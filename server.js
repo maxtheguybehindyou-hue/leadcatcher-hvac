@@ -2,7 +2,8 @@
 
 /*
  * LeadCatcher for HVAC shops
- * - Main: missed-call text-back + AI voice pickup + AI SMS replies (Twilio)
+ * - Main: missed-call text-back (free Phone Bridge app or Twilio) + AI voice
+ *   pickup (Twilio) + AI SMS replies
  * - Add-on: website chat widget (one-line embed per shop)
  * - Dashboard, phone demo, website chat demo, and install page
  * Zero npm dependencies. Run: node server.js
@@ -65,6 +66,41 @@ const STOP_WORDS = new Set(['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', '
 const STATUSES = new Set(['new', 'contacted', 'booked', 'lost']);
 const GITHUB_REPO = process.env.GITHUB_REPO || 'maxtheguybehindyou-hue/leadcatcher-hvac';
 
+// ---------------------------------------------------------------- free Phone Bridge
+
+// The Phone Bridge app runs on the shop's Android phone. It watches for missed
+// calls, sends texts from the phone's own SIM, and shows owner alerts. Each
+// shop has a private key; the app sends it with every bridge request.
+function newBridgeKey() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+function safeEqual(a, b) {
+  const x = Buffer.from(String(a == null ? '' : a));
+  const y = Buffer.from(String(b == null ? '' : b));
+  return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y);
+}
+
+function queueBridgeSms(shopId, to, body, kind) {
+  if (!Array.isArray(db.bridgeOutbox)) db.bridgeOutbox = [];
+  db.bridgeOutbox.push({
+    id: uid('sms'),
+    shopId: shopId,
+    to: cleanStr(to, 40),
+    body: cleanStr(body, 1000),
+    kind: kind || 'sms',
+    createdAt: nowIso(),
+  });
+}
+
+function drainBridgeOutbox(shopId) {
+  if (!Array.isArray(db.bridgeOutbox)) return [];
+  const mine = db.bridgeOutbox.filter((m) => m.shopId === shopId);
+  if (!mine.length) return [];
+  db.bridgeOutbox = db.bridgeOutbox.filter((m) => m.shopId !== shopId);
+  return mine.map((m) => ({ id: m.id, to: m.to, body: m.body, kind: m.kind }));
+}
+
 // ---------------------------------------------------------------- storage
 
 function freshDb() {
@@ -87,6 +123,8 @@ function freshDb() {
         color: DEFAULT_COLOR,
         voicePickup: true,
         webchatAddon: true,
+        phoneBridge: true,
+        bridgeKey: newBridgeKey(),
         demo: true,
         createdAt: now,
       },
@@ -109,11 +147,15 @@ function normalizeDb(data) {
   if (!Array.isArray(d.shops)) d.shops = [];
   if (!Array.isArray(d.leads)) d.leads = [];
   if (!Array.isArray(d.messages)) d.messages = [];
+  if (!Array.isArray(d.bridgeOutbox)) d.bridgeOutbox = [];
   // Shops saved before the phone-first update get the new defaults:
-  // AI voice pickup on, website chat as an add-on (on for the demo shop).
+  // AI voice pickup on, website chat as an add-on (on for the demo shop),
+  // and the free Phone Bridge on for the demo shop.
   for (const shop of d.shops) {
     if (typeof shop.voicePickup !== 'boolean') shop.voicePickup = true;
     if (typeof shop.webchatAddon !== 'boolean') shop.webchatAddon = !!shop.demo;
+    if (typeof shop.phoneBridge !== 'boolean') shop.phoneBridge = !!shop.demo;
+    if (!shop.bridgeKey) shop.bridgeKey = newBridgeKey();
     if (!shop.voiceGreeting) shop.voiceGreeting = DEFAULT_VOICE_GREETING;
   }
   return d;
@@ -257,6 +299,9 @@ function publicShop(shop) {
     color: shop.color,
     voicePickup: shop.voicePickup !== false,
     webchatAddon: shop.webchatAddon === true,
+    phoneBridge: shop.phoneBridge === true,
+    bridgeKey: shop.bridgeKey || '',
+    bridgeLastSeen: shop.bridgeLastSeen || '',
     demo: !!shop.demo,
     createdAt: shop.createdAt,
   };
@@ -294,6 +339,7 @@ function shopFromBody(body, base) {
     color: cleanStr(b.color, 20) || DEFAULT_COLOR,
     voicePickup: b.voicePickup !== false,
     webchatAddon: b.webchatAddon === true,
+    phoneBridge: b.phoneBridge === true,
   });
 }
 
@@ -301,6 +347,12 @@ function shopFromBody(body, base) {
 
 async function sendSms(shop, to, body, live) {
   if (!to) return { ok: false, skipped: true };
+  // Free Phone Bridge: the shop's Android phone sends the text from its own
+  // SIM. The message waits in the outbox until the bridge app picks it up.
+  if (shop.phoneBridge) {
+    queueBridgeSms(shop.id, to, body, 'sms');
+    return { ok: true, bridge: true };
+  }
   if (!live) {
     console.log('[demo SMS -> ' + to + '] ' + body);
     return { ok: true, simulated: true };
@@ -388,12 +440,14 @@ function isVulnerableNoHeat(text) {
 async function alertOwner(shop, lead) {
   if (lead.alerted) return;
   lead.alerted = true;
-  if (!shop.alertNumber) return;
   const kind = lead.channel === 'webchat' ? 'website chat' : lead.channel === 'voice' ? 'AI voice pickup' : 'missed call';
   const text = 'New lead for ' + shop.name + ' (' + kind + '): ' +
     (lead.name || 'No name') + ' | ' + (lead.issue || 'No issue') + ' | ' + (lead.address || 'No address') +
     ' | Phone: ' + (lead.phone || 'not given') + (lead.urgent ? ' | URGENT' : '');
   addMessage(lead, 'alert', text, 'alert');
+  // Free Phone Bridge: show the alert as a notification on the shop phone.
+  if (shop.phoneBridge) queueBridgeSms(shop.id, '', text, 'notify');
+  if (!shop.alertNumber) return;
   await sendSms(shop, shop.alertNumber, text, true);
 }
 
@@ -1081,18 +1135,30 @@ async function checkDbStatus() {
 }
 
 async function checkPhoneStatus() {
-  const base = { id: 'phone', name: 'Phone: text-back and AI voice pickup', what: 'Twilio number, texts, and AI phone answers' };
-  if (!TWILIO_SID || !TWILIO_TOKEN) return Object.assign({}, base, { ok: false, detail: 'Not connected yet. Missed-call text-back, AI voice pickup, and owner alerts are off until Twilio keys are added.' });
+  const base = { id: 'phone', name: 'AI voice pickup (Twilio, optional)', what: 'Twilio number answers missed calls by voice' };
+  if (!TWILIO_SID || !TWILIO_TOKEN) return Object.assign({}, base, { ok: false, detail: 'Not connected. AI voice pickup needs Twilio (about $1-2 a month). Text back is free with the Phone Bridge app.' });
   try {
     const res = await fetch('https://api.twilio.com/2010-04-01/Accounts/' + encodeURIComponent(TWILIO_SID) + '.json', {
       headers: { Authorization: 'Basic ' + Buffer.from(TWILIO_SID + ':' + TWILIO_TOKEN).toString('base64') },
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return Object.assign({}, base, { ok: false, detail: 'Twilio rejected the keys (HTTP ' + res.status + ')' });
-    return Object.assign({}, base, { ok: true, detail: 'Connected · missed-call text-back, AI voice pickup, and owner alerts are on' });
+    return Object.assign({}, base, { ok: true, detail: 'Connected · AI voice pickup is on for shops that forward calls to their Twilio number' });
   } catch (e) {
     return Object.assign({}, base, { ok: false, detail: 'Could not reach Twilio (' + e.message + ')' });
   }
+}
+
+function checkBridgeStatus() {
+  const base = { id: 'bridge', name: 'Phone Bridge app (free text back)', what: 'Shop Android phone sends texts and shows alerts' };
+  const enabled = db.shops.filter((s) => s.phoneBridge);
+  if (!enabled.length) return Object.assign({}, base, { ok: false, detail: 'Off for all shops. Turn it on in Shops, then install the free Phone Bridge app.' });
+  const now = Date.now();
+  const paired = enabled.filter((s) => s.bridgeLastSeen && now - Date.parse(s.bridgeLastSeen) < 15 * 60 * 1000);
+  if (paired.length) {
+    return Object.assign({}, base, { ok: true, detail: 'Connected · ' + paired.length + ' shop phone' + (paired.length === 1 ? '' : 's') + ' paired · text back, AI texts, and owner alerts are on' });
+  }
+  return Object.assign({}, base, { ok: false, detail: 'On for ' + enabled.length + ' shop' + (enabled.length === 1 ? '' : 's') + ', but no phone checked in lately. Open the Phone Bridge app on the shop phone.' });
 }
 
 async function checkCodeStatus() {
@@ -1121,6 +1187,7 @@ async function buildStatus(force) {
     }),
     checkAiStatus(),
     checkDbStatus(),
+    Promise.resolve(checkBridgeStatus()),
     checkPhoneStatus(),
     checkCodeStatus(),
   ]);
@@ -1151,6 +1218,7 @@ const STATIC = {
   '/control/': ['control.html', 'text/html; charset=utf-8'],
   '/control.js': ['control.js', 'application/javascript; charset=utf-8'],
   '/control.css': ['control.css', 'text/css; charset=utf-8'],
+  '/download/LeadCatcher-Phone.apk': ['LeadCatcher-Phone.apk', 'application/vnd.android.package-archive'],
 };
 
 function leadSummary(lead) {
@@ -1372,10 +1440,51 @@ async function handler(req, res) {
     return sendTwiml(res, '<Response/>');
   }
 
+  // ---------------- Phone Bridge app API (free text back from the shop phone)
+  if (pathname.startsWith('/api/gateway/')) {
+    if (method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+    const body = parseJson(await readBody(req, 32 * 1024));
+    if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
+    const shop = getShop(cleanStr(body.shopId, 80));
+    if (!shop) return sendJson(res, 404, { error: 'Shop not found' });
+    if (!shop.phoneBridge) return sendJson(res, 403, { error: 'Phone Bridge is off for this shop. Turn it on in Shops.' });
+    if (!safeEqual(body.key, shop.bridgeKey)) return sendJson(res, 401, { error: 'Bad bridge key' });
+    shop.bridgeLastSeen = nowIso();
+
+    if (pathname === '/api/gateway/ping') {
+      saveDb();
+      return sendJson(res, 200, { ok: true, shopName: shop.name, shopPhone: shop.phone || '' });
+    }
+    if (pathname === '/api/gateway/missed-call') {
+      const lead = await handleMissedCall(shop, body.from || '', true);
+      const messages = drainBridgeOutbox(shop.id);
+      saveDb();
+      return sendJson(res, 200, { ok: true, leadId: lead ? lead.id : '', messages: messages });
+    }
+    if (pathname === '/api/gateway/sms') {
+      const from = cleanStr(body.from, 40);
+      const text = cleanStr(body.body, 1000);
+      if (!from || !text) return sendJson(res, 400, { error: 'Missing sender or text' });
+      // Only answer people who are already leads (for example callers who got
+      // our text back). Other texts on the shop phone stay private to the shop.
+      const known = findLead(shop.id, normalizePhone(from));
+      if (known) await processInboundSms(shop, from, text, true);
+      const messages = drainBridgeOutbox(shop.id);
+      saveDb();
+      return sendJson(res, 200, { ok: true, ignored: !known, messages: messages });
+    }
+    if (pathname === '/api/gateway/sync') {
+      const messages = drainBridgeOutbox(shop.id);
+      saveDb();
+      return sendJson(res, 200, { ok: true, messages: messages });
+    }
+    return sendJson(res, 404, { error: 'Not found' });
+  }
+
   // ---------------- dashboard API (protected)
   if (pathname.startsWith('/api/')) {
     if (pathname === '/api/health' && method === 'GET') {
-      return sendJson(res, 200, { ok: true, ai: !!AI_KEY, twilio: !!(TWILIO_SID && TWILIO_TOKEN), remoteStore: remoteEnabled(), voicePickup: true });
+      return sendJson(res, 200, { ok: true, ai: !!AI_KEY, twilio: !!(TWILIO_SID && TWILIO_TOKEN), remoteStore: remoteEnabled(), voicePickup: true, bridge: true });
     }
     if (!authorized(req)) return sendJson(res, 401, { error: 'locked' });
 
@@ -1408,6 +1517,7 @@ async function handler(req, res) {
           aiFallbacks: aiStatus.fallbacks,
           lastAiFallbackAt: aiStatus.lastFallbackAt,
           twilio: !!(TWILIO_SID && TWILIO_TOKEN),
+          phoneBridge: db.shops.some((s) => s.phoneBridge),
           dashboardLock: !!DASH_KEY,
           baseUrl: BASE_URL,
           remoteStore: remoteEnabled(),
@@ -1443,6 +1553,7 @@ async function handler(req, res) {
       const base = {
         id: uid('shop'),
         demo: false,
+        bridgeKey: newBridgeKey(),
         createdAt: nowIso(),
       };
       const shop = shopFromBody(body, base);
@@ -1460,6 +1571,7 @@ async function handler(req, res) {
         if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
         if (!cleanStr(body.name, 100)) return sendJson(res, 400, { error: 'Shop name is required' });
         Object.assign(shop, shopFromBody(body, shop));
+        if (!shop.bridgeKey) shop.bridgeKey = newBridgeKey();
         saveDb();
         return sendJson(res, 200, { shop: publicShop(shop) });
       }
@@ -1469,6 +1581,7 @@ async function handler(req, res) {
         const leadIds = new Set(db.leads.filter((l) => l.shopId === shop.id).map((l) => l.id));
         db.leads = db.leads.filter((l) => l.shopId !== shop.id);
         db.messages = db.messages.filter((m) => m.shopId !== shop.id && !leadIds.has(m.leadId));
+        db.bridgeOutbox = (db.bridgeOutbox || []).filter((m) => m.shopId !== shop.id);
         saveDb();
         return sendJson(res, 200, { ok: true });
       }
@@ -1522,6 +1635,6 @@ loadDb().then(function () {
   server.listen(PORT, '0.0.0.0', () => {
     console.log('LeadCatcher running on port ' + PORT);
     console.log('Storage: ' + (remoteEnabled() ? 'remote store + local backup' : 'local file only'));
-    console.log('AI replies: ' + (AI_KEY ? 'ON' : 'OFF (guided fallback)') + ' | Twilio phone (text-back + AI voice): ' + (TWILIO_SID && TWILIO_TOKEN ? 'ON' : 'OFF'));
+    console.log('AI replies: ' + (AI_KEY ? 'ON' : 'OFF (guided fallback)') + ' | Phone Bridge (free text back): ON' + ' | Twilio AI voice pickup: ' + (TWILIO_SID && TWILIO_TOKEN ? 'ON' : 'OFF (optional)'));
   });
 });

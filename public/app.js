@@ -194,6 +194,7 @@
     $('fVoiceGreeting').value = TPL_VOICE_GREETING;
     $('fVoicePickup').checked = true;
     $('fWebchat').checked = false;
+    $('fPhoneBridge').checked = false;
     $('fEmergency').value = TPL_EMERGENCY;
     $('fGreeting').value = TPL_GREETING;
     $('fColor').value = '#0b5cab';
@@ -216,6 +217,7 @@
     $('fVoiceGreeting').value = s.voiceGreeting || TPL_VOICE_GREETING;
     $('fVoicePickup').checked = s.voicePickup !== false;
     $('fWebchat').checked = s.webchatAddon === true;
+    $('fPhoneBridge').checked = s.phoneBridge === true;
     $('fEmergency').value = s.emergency || TPL_EMERGENCY;
     $('fGreeting').value = s.greeting || TPL_GREETING;
     $('fColor').value = /^#[0-9a-fA-F]{6}$/.test(s.color || '') ? s.color : '#0b5cab';
@@ -235,8 +237,8 @@
         '<div class="shop-meta">' +
           esc([s.city, s.hours].filter(Boolean).join(' · ') || 'No hours set') + '<br>' +
           'Shop phone: ' + esc(s.phone || 'not set') + '<br>' +
-          'Twilio: ' + esc(s.twilioNumber || 'not set') + ' · Alerts: ' + esc(s.alertNumber || 'dashboard only') + '<br>' +
-          'AI voice pickup: ' + (s.voicePickup !== false ? 'On' : 'Off') + ' · Website chat add-on: ' + (s.webchatAddon ? 'On' : 'Off') +
+          'Twilio: ' + esc(s.twilioNumber || 'not set') + ' · Alerts: ' + esc(s.alertNumber || (s.phoneBridge ? 'phone notification' : 'dashboard only')) + '<br>' +
+          'AI voice pickup: ' + (s.voicePickup !== false ? 'On' : 'Off') + ' · Website chat add-on: ' + (s.webchatAddon ? 'On' : 'Off') + ' · Phone Bridge: ' + (s.phoneBridge ? 'On' : 'Off') +
         '</div>' +
         '<div class="shop-actions">' +
           '<button class="btn small" type="button" data-action="demo" data-id="' + esc(s.id) + '">' + (s.webchatAddon ? 'Show chat demo' : 'Show phone demo') + '</button>' +
@@ -302,12 +304,15 @@
     if (fallbacks > 0 && c.lastAiFallbackAt) fallbackText += ' (last ' + new Date(c.lastAiFallbackAt).toLocaleTimeString() + ')';
     var addonCount = state.shops.filter(function (s) { return s.webchatAddon; }).length;
     var voiceCount = state.shops.filter(function (s) { return s.voicePickup !== false; }).length;
+    var bridgeCount = state.shops.filter(function (s) { return s.phoneBridge; }).length;
+    var bridgePaired = state.shops.filter(function (s) { return s.phoneBridge && s.bridgeLastSeen && Date.now() - Date.parse(s.bridgeLastSeen) < 15 * 60 * 1000; });
     var statuses = [
       { label: 'AI replies', ok: !!c.ai, on: 'Connected (phone, text, and chat)', off: 'Guided questions only (still collects leads)' },
       { label: 'AI answer wait limit', ok: true, on: '15 seconds on chat and text, ' + (c.voiceAiTimeoutSec || 8) + ' seconds on calls, then guided questions', off: '' },
       { label: 'Slow AI replies', ok: fallbacks === 0, on: fallbackText, off: fallbackText },
-      { label: 'Twilio phone (text back + AI voice pickup)', ok: !!c.twilio, on: 'Connected', off: 'Not connected yet' },
-      { label: 'AI voice pickup', ok: voiceCount > 0, on: 'On for ' + voiceCount + ' shop' + (voiceCount === 1 ? '' : 's') + (c.twilio ? '' : ' (Twilio still needed)'), off: 'Off for all shops' },
+      { label: 'Phone Bridge app (free text back)', ok: bridgePaired.length > 0, on: 'Connected (' + bridgePaired.length + ' phone' + (bridgePaired.length === 1 ? '' : 's') + ' checked in)', off: bridgeCount ? 'Waiting for the shop phone (open the app)' : 'Off for all shops' },
+      { label: 'AI voice pickup (Twilio, optional)', ok: !!c.twilio, on: 'Connected', off: 'Not connected (optional paid upgrade)' },
+      { label: 'AI voice pickup mode', ok: voiceCount > 0, on: 'On for ' + voiceCount + ' shop' + (voiceCount === 1 ? '' : 's') + (c.twilio ? '' : ' (needs Twilio)'), off: 'Off for all shops' },
       { label: 'Website chat add-on', ok: addonCount > 0, on: 'On for ' + addonCount + ' shop' + (addonCount === 1 ? '' : 's'), off: 'Off (add-on)' },
       { label: 'Dashboard passcode', ok: !!c.dashboardLock, on: 'On', off: 'Off (fine for local demo)' },
     ];
@@ -324,7 +329,15 @@
         return '<div class="install-row"><div class="install-label">' + esc(label) + ' <span class="muted small">' + esc(sub) + '</span></div>' +
           '<div class="copy-row"><code>' + esc(value) + '</code><button class="btn ghost small" type="button" data-copy="' + esc(value) + '">Copy</button></div></div>';
       }
-      var phoneMode = s.voicePickup !== false
+      var bridgeBlock = s.phoneBridge
+        ? copyRow('Shop ID', 'Enter this in the LeadCatcher Phone app.', s.id) +
+          copyRow('Bridge key', 'Enter this in the app. Keep it private.', s.bridgeKey || '') +
+          '<div class="install-row"><div class="install-label">Phone Bridge app (free) <span class="muted small">Install on the shop\'s Android phone.</span></div>' +
+          '<div class="row"><a class="btn small" href="' + esc(base + '/download/LeadCatcher-Phone.apk') + '">Download Phone Bridge app</a>' +
+          '<span class="muted small">' + (s.bridgeLastSeen ? 'Last check-in: ' + esc(new Date(s.bridgeLastSeen).toLocaleString()) : 'Not paired yet. Open the app on the shop phone.') + '</span></div></div>' +
+          '<p class="muted small">The free app watches for missed calls and sends text back, AI replies, and lead alerts from the shop phone\'s own SIM. Use a phone with a normal SMS plan. Leave Owner alert phone empty to get alerts as notifications on the shop phone.</p>'
+        : '<div class="install-row"><div class="install-label">Off for this shop</div><p class="muted small">Turn on "Phone Bridge app (free)" in Shops to get the Shop ID, Bridge key, and app download.</p></div>';
+      var voiceMode = s.voicePickup !== false
         ? 'AI voice pickup answers missed calls. The caller also gets a text back.'
         : 'Text back only. The caller gets a text and no AI voice answer.';
       var addonBlock = s.webchatAddon
@@ -332,10 +345,12 @@
         : '<div class="install-row"><div class="install-label">Off for this shop</div><p class="muted small">Turn on "Website chat add-on" in Shops to get the chat snippet.</p></div>';
       return '<div class="panel install-card">' +
         '<h3>' + esc(s.name) + '</h3>' +
-        '<h4>Phone service (main)</h4>' +
+        '<h4>Phone Bridge app (free text back)</h4>' +
+        bridgeBlock +
+        '<h4>AI voice pickup (Twilio, optional paid upgrade)</h4>' +
         copyRow('Voice webhook', 'Set this on the Twilio phone number.', voice) +
         copyRow('SMS webhook', 'Set this on the Twilio phone number.', sms) +
-        '<p class="muted small">Forward the shop\'s missed or busy calls to the Twilio number. ' + phoneMode + ' The shop sees the customer number as the caller ID.</p>' +
+        '<p class="muted small">Forward the shop\'s missed or busy calls to the Twilio number. ' + voiceMode + ' The shop sees the customer number as the caller ID.</p>' +
         '<h4>Website chat add-on</h4>' +
         addonBlock +
         '</div>';
@@ -415,6 +430,7 @@
       voiceGreeting: $('fVoiceGreeting').value.trim(),
       voicePickup: $('fVoicePickup').checked,
       webchatAddon: $('fWebchat').checked,
+      phoneBridge: $('fPhoneBridge').checked,
       emergency: $('fEmergency').value.trim(),
       greeting: $('fGreeting').value.trim(),
       color: $('fColor').value,

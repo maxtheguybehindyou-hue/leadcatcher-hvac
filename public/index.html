@@ -108,6 +108,7 @@
             <label class="span-2">Voice pickup greeting (spoken when the assistant answers a missed call)<input id="fVoiceGreeting" maxlength="400"></label>
             <label class="check"><input type="checkbox" id="fVoicePickup" checked> AI voice pickup: the assistant answers missed calls</label>
             <label class="check"><input type="checkbox" id="fWebchat"> Website chat add-on: chat bubble on the shop website</label>
+            <label class="check span-2"><input type="checkbox" id="fPhoneBridge"> Phone Bridge app (free): the shop phone sends text back, AI texts, and lead alerts</label>
             <label class="span-2">Emergency reply<input id="fEmergency" maxlength="500"></label>
             <label class="span-2">Website chat greeting (add-on)<input id="fGreeting" maxlength="300"></label>
             <label>Widget color<input id="fColor" type="color" value="#0b5cab"></label>
@@ -145,11 +146,11 @@
         <ol class="steps">
           <li><strong>Host this app.</strong> Deploy on Render or any host that runs Node.js. Add the environment variables from <code>.env.example</code>.</li>
           <li><strong>AI replies (optional).</strong> Add <code>AI_API_KEY</code>. Without it the assistant uses built-in guided questions that still collect every lead.</li>
-          <li><strong>Phone service (main).</strong> In Twilio, buy a Canadian number. Set its Voice webhook to the shop's voice URL and its SMS webhook to the SMS URL below. In the shop's phone system or carrier, forward missed or busy calls to the Twilio number. Fill in the shop's Business phone, Owner alert phone, and Twilio number in Shops. With AI voice pickup on, the assistant answers the missed call; with it off, the caller gets a text back.</li>
+          <li><strong>Phone service (main).</strong> Two ways. <strong>Free text back:</strong> turn on "Phone Bridge app (free)" for the shop in Shops. Install the Phone Bridge app on the shop's Android phone and enter the Shop ID and Bridge key from this page. The shop phone sends the text back, AI texts, and lead alerts from its own SIM. <strong>AI voice pickup (optional, paid):</strong> in Twilio, buy a Canadian number. Set its Voice webhook to the shop's voice URL and its SMS webhook to the SMS URL below. Forward missed or busy calls to the Twilio number. With voice pickup on, the assistant answers the missed call by voice.</li>
           <li><strong>Website chat add-on (optional).</strong> Turn on "Website chat add-on" for the shop in Shops. Paste the one-line snippet below into the shop's website (WordPress Custom HTML, Wix Embed, Squarespace Code Block, or ask their web person).</li>
-          <li><strong>Test.</strong> Use the Testing tab in Control, or the Live demo tab, then check Leads. On a real number, call the Twilio number and let it ring.</li>
+          <li><strong>Test.</strong> Use the Testing tab in Control, or the Live demo tab, then check Leads. With the Phone Bridge on a real phone, call the shop phone and let it ring.</li>
         </ol>
-        <p class="muted small">Canadian texting needs sender registration in Twilio (toll-free or local number). Twilio shows the steps when you buy the number.</p>
+        <p class="muted small">Text back through the Phone Bridge app is free: it uses the shop phone's own SMS plan. AI voice pickup needs Twilio (about $1-2 a month plus usage) and sender registration for Canadian texting.</p>
       </div>
     </section>
   </main>

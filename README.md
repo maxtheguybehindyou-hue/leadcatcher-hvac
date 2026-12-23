@@ -3,8 +3,8 @@
 A small web app that gives each HVAC shop a phone service that catches missed calls. Website chat is an add-on.
 
 1. **Phone service (main):**
-   - **Missed-call text back.** The shop forwards missed or busy calls to a Twilio number. The caller gets a friendly text back in under a minute. Replies go to the AI assistant, which collects the lead details and alerts the owner.
-   - **AI voice pickup.** When the shop misses a call, the assistant answers the phone. It talks to the caller, answers questions, takes the problem, name, and address, and sends the lead to the shop. It uses Twilio speech recognition and text-to-speech, so there are no extra services to set up.
+   - **Missed-call text back (free).** Install the **LeadCatcher Phone** app (in `android-phone/`) on the shop's Android phone. It watches for missed calls and reports them to the app. The caller gets a friendly text back in under a minute, sent from the shop phone's own SIM. Replies go to the AI assistant, which collects the lead details and alerts the owner on the shop phone. No Twilio account is needed.
+   - **AI voice pickup (optional, Twilio).** When the shop misses a call, the assistant answers the phone. It talks to the caller, answers questions, takes the problem, name, and address, and sends the lead to the shop. It uses Twilio speech recognition and text-to-speech. Replies to the text back go to the AI assistant too.
 2. **Website chat add-on.** Turn it on per shop. One line of code adds a chat bubble to every page of the shop website. The assistant answers visitors, collects name, phone, address, and the problem, then sends the owner a text alert.
 3. **A dashboard** with all leads, full conversations, urgent flags, status (new / contacted / booked / lost), and an install guide for each shop.
 
@@ -25,7 +25,7 @@ Open `http://localhost:3000`.
 - **Leads tab:** every lead and conversation.
 - **Live demo tab:** the phone service demo (missed-call text back and AI voice pickup) and the website chat add-on demo. Use it on sales calls. The public phone demo is also at `/phone`.
 - **Shops tab:** add each HVAC company. Each shop gets its own phone service, and the website chat add-on can be switched on per shop.
-- **Install tab:** copy the Twilio webhook URLs and, when the add-on is on, the website chat snippet.
+- **Install tab:** setup status, the free Phone Bridge app download, Shop ID and Bridge key, the Twilio webhook URLs, and, when the add-on is on, the website chat snippet.
 - **Control app (`/control`):** a phone-friendly dashboard. The **Testing** tab can test text back, AI voice pickup, and the chat add-on against the demo shop with no Twilio number needed.
 
 Without an AI key, the assistant uses built-in guided questions. It still collects every lead, on calls, texts, and chat.
@@ -41,7 +41,7 @@ Copy `.env.example` to `.env` for local runs, or set these on your host. The app
 | `PORT` | Port to listen on. Default `3000`. Most hosts set this. |
 | `BASE_URL` | Public HTTPS URL of the app, e.g. `https://your-app.onrender.com`. Used for links and Twilio signature checks. |
 | `DASHBOARD_KEY` | Optional passcode for the dashboard and API. Set it in production. |
-| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio credentials. Needed for real missed-call text back, AI voice pickup, SMS replies, and owner alerts. |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio credentials for optional AI voice pickup and Twilio-based text back. Not needed for the free Phone Bridge app. |
 | `AI_API_KEY` | API key for an OpenAI-compatible chat model. Turns on AI replies for calls, texts, and chat. |
 | `AI_BASE_URL` | API base URL. Default `https://api.openai.com/v1`. |
 | `AI_MODEL` | Model name. Default `gpt-4o-mini`. |
@@ -84,9 +84,34 @@ How it works:
 - One save is 1 command. A restart reads 1 command. The 500K monthly command limit fits thousands of leads a month.
 - If Upstash cannot be reached at start, the app logs the error and uses its local file for that run.
 
-## Connect the phone service (Twilio)
+## Free phone service: LeadCatcher Phone (Phone Bridge)
 
-The phone service is the main product. Twilio is not free: a Canadian number is about $1–2 a month, plus small fees for texts, voice minutes, and speech recognition.
+The free Phone Bridge sends missed-call text back, AI text replies, and owner alerts from the shop phone's own SIM. No Twilio account is needed.
+
+1. In **Shops**, check **Phone Bridge app (free)** for the shop.
+2. Open **Install** and download **LeadCatcher-Phone.apk**, or build it from `android-phone/` with `android-phone/build.sh` (needs JDK 17, Android SDK platform 34, build-tools 34.0.0). The APK is also served at `/download/LeadCatcher-Phone.apk`.
+3. Install the app on the shop's Android phone (Android 8 or newer). Enter the **Shop ID** and **Bridge key** from the Install tab. Tap **Save and start** and allow Phone, SMS, and Notifications.
+4. The app keeps a foreground service that checks the call log for new missed calls every 10 seconds. It reports each one to `POST /api/gateway/missed-call`. It receives customer texts with an SMS receiver and forwards them to `POST /api/gateway/sms`. Both answers carry a list of `messages`; the app sends each SMS from the phone's SIM, or shows a notification for owner alerts.
+5. `POST /api/gateway/ping` checks the Shop ID and key. `POST /api/gateway/sync` collects any waiting texts.
+
+How the free flow works:
+
+- A missed call goes to the server, which saves the lead and queues the text back. The app sends it from the shop phone.
+- A text from a known lead goes to the AI (or guided questions). The reply is queued back to the app and sent from the shop phone.
+- When the lead is complete, the owner gets a notification on the shop phone, and a text too if **Owner alert phone** is set.
+- Texts from numbers that are not leads are ignored, so private texts on the shop phone stay private.
+- Texts use `shop.phoneBridge` instead of Twilio. With `phoneBridge` off for a shop, the Twilio path works as before.
+
+Limits of the free bridge:
+
+- The shop phone must be on, online, and have a normal SMS plan. Android battery saving can stop the app; turn it off for LeadCatcher Phone.
+- If the free Render server is asleep, the first text can wait up to one minute.
+- An ordinary Android app cannot answer a cellular call and play AI speech, so AI voice pickup still needs Twilio.
+- Keep the Bridge key private. It lets the app act for that shop; requests without it get 401.
+
+## Optional: AI voice pickup with Twilio
+
+Twilio is not free: a Canadian number is about $1–2 a month, plus small fees for texts, voice minutes, and speech recognition. Use it when a shop wants the assistant to answer missed calls by voice. If Phone Bridge is also on for the shop, texts still go out through the shop phone; otherwise set **Twilio number** and Twilio sends the texts.
 
 1. Create a Twilio account and buy a Canadian number that supports SMS and voice.
 2. On the number, set **Voice webhook** to `https://YOUR-APP/t/{shopId}/voice` and **SMS webhook** to `https://YOUR-APP/t/{shopId}/sms` (open the Install tab for exact URLs).
@@ -138,3 +163,4 @@ Render (or any Node.js host):
 - The website widget asks for a phone number during the chat. It has basic spam rate limiting.
 - The AI can make mistakes. Check the conversation in the dashboard before you rely on the details.
 - Free OpenRouter models have daily limits (50 requests a day) and can be slow. Each call turn, text turn, and chat turn is one request.
+- The free Phone Bridge sends texts from one shop phone, using the shop's own SMS plan. It is built for missed-call replies, not bulk texting. A missed call is checked every 10 seconds.
