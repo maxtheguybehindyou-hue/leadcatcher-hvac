@@ -17,6 +17,7 @@
     "city": "Courtenay",
     "province": "BC",
     "fitNote": "Family-operated, three generations in the Comox Valley. 24-hour HVAC service.",
+    "email": "info@thermotec.ca",
     "website": "https://thermotec.ca/"
   },
   {
@@ -27,6 +28,7 @@
     "city": "Courtenay",
     "province": "BC",
     "fitNote": "Family-owned for three generations. Serves Courtenay, Comox Valley and Campbell River.",
+    "email": "info@bennettsheetmetal.com",
     "website": "https://bennettsheetmetal.com/"
   },
   {
@@ -37,6 +39,7 @@
     "city": "Courtenay",
     "province": "BC",
     "fitNote": "Family-owned, three-generation heating, cooling and ventilation business.",
+    "email": "info@ventairhvac.ca",
     "website": "https://www.ventairhvac.ca/"
   },
   {
@@ -47,6 +50,7 @@
     "city": "Nanaimo",
     "province": "BC",
     "fitNote": "Family-owned since 1993. 24/7 emergency service.",
+    "email": "info@waywestmechanical.com",
     "website": "https://waywestmechanical.com/"
   },
   {
@@ -57,6 +61,7 @@
     "city": "Nanaimo",
     "province": "BC",
     "fitNote": "Locally owned. Heating, cooling, ventilation and refrigeration.",
+    "email": "sparrowmechanicalservices@gmail.com",
     "website": "https://www.sparrowmechanicalservices.ca/"
   },
   {
@@ -67,6 +72,7 @@
     "city": "Victoria",
     "province": "BC",
     "fitNote": "The owner answers service calls himself. No subcontractors.",
+    "email": "info@flameguard.ca",
     "website": "https://flameguard.ca/"
   },
   {
@@ -77,6 +83,7 @@
     "city": "Victoria",
     "province": "BC",
     "fitNote": "Victoria heating and cooling since 2013. 24/7 emergency calls.",
+    "email": "sales@redbluehvac.com",
     "website": "https://redbluehvac.com/"
   },
   {
@@ -87,6 +94,7 @@
     "city": "Victoria",
     "province": "BC",
     "fitNote": "Family-owned HVAC installation, repair and maintenance on lower Vancouver Island.",
+    "email": "ken@carsonhvacgroup.com",
     "website": "https://carsonhvacgroup.com/"
   },
   {
@@ -97,6 +105,7 @@
     "city": "Surrey",
     "province": "BC",
     "fitNote": "Family-owned. 24/7 emergency HVAC service.",
+    "email": "bonsormechanical@gmail.com",
     "website": "https://bonsormechanical.ca/"
   },
   {
@@ -107,6 +116,7 @@
     "city": "Surrey",
     "province": "BC",
     "fitNote": "Family-owned since 2008. Calls answered 24/7. Three Lower Mainland locations.",
+    "email": "info@prowestheating.com",
     "website": "https://www.prowestheating.com/"
   },
   {
@@ -137,6 +147,7 @@
     "city": "Port Coquitlam",
     "province": "BC",
     "fitNote": "Says it is not a call center or franchise. HVAC and gas appliance work.",
+    "email": "fbivancouver@gmail.com",
     "website": "https://fbiheating.ca/"
   },
   {
@@ -147,6 +158,7 @@
     "city": "Langley",
     "province": "BC",
     "fitNote": "Locally owned. Furnace, heat pump, boiler and AC services.",
+    "email": "info@booneshvac.ca",
     "website": "https://www.booneshvac.ca/"
   },
   {
@@ -157,6 +169,7 @@
     "city": "Abbotsford",
     "province": "BC",
     "fitNote": "Locally owned and operated.",
+    "email": "info@clayburnheatingandcooling.com",
     "website": "https://www.clayburnheatingandcooling.com/"
   },
   {
@@ -167,6 +180,7 @@
     "city": "Abbotsford",
     "province": "BC",
     "fitNote": "Family-owned. Serving the Fraser Valley since 1976.",
+    "email": "info@directheat.ca",
     "website": "https://www.directheat.ca/"
   },
   {
@@ -187,6 +201,7 @@
     "city": "Calgary",
     "province": "AB",
     "fitNote": "Family-owned since 2005. 24/7 emergency repairs.",
+    "email": "homecomfort@airforceheating.com",
     "website": "https://airforceheating.com/"
   },
   {
@@ -197,6 +212,7 @@
     "city": "Calgary",
     "province": "AB",
     "fitNote": "Owner-operated. On-call emergency service 24/7.",
+    "email": "calorisheating@yahoo.ca",
     "website": "https://www.caloris.ca/"
   },
   {
@@ -207,6 +223,7 @@
     "city": "Calgary",
     "province": "AB",
     "fitNote": "Family-owned. 24/7 emergency service.",
+    "email": "info@3broshvac.ca",
     "website": "https://www.3broshvac.ca/"
   },
   {
@@ -217,6 +234,7 @@
     "city": "Ottawa",
     "province": "ON",
     "fitNote": "Family-operated by two brothers. 24/7 emergency service.",
+    "email": "info@advancedhvac.ca",
     "website": "https://advancedhvac.ca/"
   },
   {
@@ -227,6 +245,7 @@
     "city": "Ottawa",
     "province": "ON",
     "fitNote": "Owner-operated. 24/7 emergency line.",
+    "email": "info@ottawaequalair.ca",
     "website": "https://ottawaequalair.ca/"
   },
   {
@@ -237,6 +256,7 @@
     "city": "Ottawa",
     "province": "ON",
     "fitNote": "Father-and-son-owned. 24/7 emergency service.",
+    "email": "service@novxair.ca",
     "website": "https://novxair.ca/"
   },
   {
@@ -247,6 +267,7 @@
     "city": "Ottawa",
     "province": "ON",
     "fitNote": "Family-owned since 2014. 24/7 emergency service.",
+    "email": "info@oriaheatingandcooling.com",
     "website": "https://oriaheatingandcooling.com/"
   },
   {
@@ -267,6 +288,7 @@
     "city": "Etobicoke (Toronto)",
     "province": "ON",
     "fitNote": "Family-run, second generation. Open 24/7.",
+    "email": "info@atomicairhvac.ca",
     "website": "https://www.atomicairhvac.ca/"
   },
   {
@@ -277,6 +299,7 @@
     "city": "East York (Toronto)",
     "province": "ON",
     "fitNote": "Family-owned since 1999. 24/7 emergency service.",
+    "email": "admin@megacityhvac.com",
     "website": "https://megacityhvac.com/"
   },
   {
@@ -287,6 +310,7 @@
     "city": "Concord (GTA)",
     "province": "ON",
     "fitNote": "Family-owned. 24/7 service in the GTA.",
+    "email": "service@guardianhvac.ca",
     "website": "https://www.guardianhvac.ca/"
   },
   {
@@ -297,6 +321,7 @@
     "city": "Vaughan (GTA)",
     "province": "ON",
     "fitNote": "Family-run. Same-day repairs, including evenings and weekends.",
+    "email": "airconnecthvac@gmail.com",
     "website": "https://airconnectontario.ca/"
   },
   {
@@ -307,6 +332,7 @@
     "city": "Hannon (Hamilton)",
     "province": "ON",
     "fitNote": "Family-owned since 1989. 24/7 emergency service.",
+    "email": "info@bgheating.ca",
     "website": "https://bgheating.ca/"
   },
   {
@@ -317,6 +343,7 @@
     "city": "Winnipeg",
     "province": "MB",
     "fitNote": "Family-owned. 24/7 emergency furnace service.",
+    "email": "info@homeserviceplus.ca",
     "website": "http://www.homeserviceplus.ca/"
   },
   {
@@ -327,6 +354,7 @@
     "city": "Winnipeg",
     "province": "MB",
     "fitNote": "Locally owned. Available 24/7 for emergencies.",
+    "email": "norisheatingwpg@gmail.com",
     "website": "http://norisheatingandcooling.ca/"
   },
   {
@@ -337,6 +365,7 @@
     "city": "Winnipeg",
     "province": "MB",
     "fitNote": "Locally owned. 24/7 emergency service.",
+    "email": "info@north49online.ca",
     "website": "http://www.north49online.ca/"
   },
   {
@@ -347,6 +376,7 @@
     "city": "Saskatoon",
     "province": "SK",
     "fitNote": "Family-owned since 1994. 24/7 emergency support.",
+    "email": "info@excelsiormechanical.com",
     "website": "http://www.excelsiormechanical.com/"
   },
   {
@@ -357,6 +387,7 @@
     "city": "Saskatoon",
     "province": "SK",
     "fitNote": "Family-owned. 24-hour furnace repair.",
+    "email": "mwkconstruction9@gmail.com",
     "website": "https://mwkheatingandcooling.com/"
   },
   {
@@ -367,6 +398,7 @@
     "city": "Regina",
     "province": "SK",
     "fitNote": "Family-owned and operated since 1956. 24-hour emergency service.",
+    "email": "comfortmechanical2012@gmail.com",
     "website": "https://comfort-mechanical.ca/"
   },
   {
@@ -377,6 +409,7 @@
     "city": "Regina",
     "province": "SK",
     "fitNote": "Locally owned. 24-hour service. HVAC and AC services.",
+    "email": "info@familyplumbing.ca",
     "website": "https://familyplumbing.ca/"
   },
   {
@@ -387,6 +420,7 @@
     "city": "Bedford (Halifax)",
     "province": "NS",
     "fitNote": "Family-owned. Urgent calls answered by a local person. Same-day response.",
+    "email": "info@acerefrigeration.ca",
     "website": "https://acerefrigeration.ca/"
   }
 ]

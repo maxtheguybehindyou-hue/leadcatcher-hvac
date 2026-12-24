@@ -60,10 +60,19 @@
         <div class="panel-head">
           <div>
             <h2>Sales leads</h2>
-            <p class="muted">The best-fit shops show at the top. Click a lead to see its details and its own call script. Names and numbers come from each company's public website. Call the business line and ask for the owner or manager.</p>
+            <p class="muted">The best-fit shops show at the top. Click a lead to see its details, its call script, and a ready email. Names, numbers, and email addresses come from each company's public website. Call the business line, or send the email from your own email account.</p>
           </div>
-          <label class="inline-label">Your name for scripts<input id="salesName" class="select" maxlength="40" placeholder="e.g. Sam"></label>
         </div>
+        <details class="signoff" id="signoffBox">
+          <summary><strong>Your sign-off for scripts and emails</strong> <span class="muted small">Your name, phone, email, and mailing address. Sales emails must include them.</span></summary>
+          <div class="form-grid signoff-grid">
+            <label>Your name<input id="salesName" maxlength="60" placeholder="e.g. Sam"></label>
+            <label>Your phone<input id="signoffPhone" maxlength="40" placeholder="250-555-0142"></label>
+            <label>Your email<input id="signoffEmail" type="email" maxlength="120" placeholder="sam@yourcompany.ca"></label>
+            <label>Your mailing address<input id="signoffAddress" maxlength="200" placeholder="123 Main St, Courtenay, BC"></label>
+          </div>
+          <p class="muted small signoff-note">Canadian anti-spam law needs your name, mailing address, and a way to opt out in every sales email. The ready email adds the opt-out line. If a lead replies "stop", set Status to Do not call.</p>
+        </details>
         <div class="prospect-grid">
           <div id="prospectList" class="prospect-list"></div>
           <div id="prospectDetail" class="prospect-detail"></div>
@@ -75,6 +84,7 @@
           <label>Company<input id="pCompany" required maxlength="120"></label>
           <label>Owner or contact name<input id="pContact" maxlength="80"></label>
           <label>Phone<input id="pPhone" maxlength="40" placeholder="250-555-0142"></label>
+          <label>Email<input id="pEmail" type="email" maxlength="120" placeholder="info@shop.ca"></label>
           <label>City<input id="pCity" maxlength="80"></label>
           <label>Province / state<input id="pProvince" maxlength="40" placeholder="BC"></label>
           <label>Priority<select id="pPriority" class="select"><option value="1">1 - Best fit</option><option value="2" selected>2 - Good fit</option><option value="3">3 - Okay fit</option></select></label>

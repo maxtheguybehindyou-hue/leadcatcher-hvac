@@ -257,10 +257,12 @@ function defaultProspects() {
     province: cleanStr(p.province, 40),
     priority: [1, 2, 3].includes(Number(p.priority)) ? Number(p.priority) : 3,
     fitNote: cleanStr(p.fitNote, 300),
+    email: cleanStr(p.email, 120),
     website: cleanStr(p.website, 200),
     status: 'Not called',
     notes: '',
     calledOn: '',
+    emailedOn: '',
     followUp: '',
     seeded: true,
   }));
@@ -330,24 +332,35 @@ function normalizeDb(data) {
 
   // Sales leads (prospects): seed the 39 shops from prospects.csv once.
   if (!Array.isArray(d.prospects)) d.prospects = defaultProspects();
+  const seedEmailByCompany = new Map(
+    PROSPECT_SEED.map((s) => [String(s.company || '').toLowerCase(), cleanStr(s.email, 120)])
+  );
   d.prospects = d.prospects
     .filter((p) => p && typeof p === 'object')
-    .map((p, i) => ({
-      id: typeof p.id === 'string' && p.id ? p.id : 'pr_' + String(i + 1).padStart(2, '0'),
-      company: cleanStr(p.company, 120) || 'Untitled shop',
-      contact: cleanStr(p.contact, 80),
-      phone: cleanStr(p.phone, 40),
-      city: cleanStr(p.city, 80),
-      province: cleanStr(p.province, 40),
-      priority: [1, 2, 3].includes(Number(p.priority)) ? Number(p.priority) : 3,
-      fitNote: cleanStr(p.fitNote, 300),
-      website: cleanStr(p.website, 200),
-      status: PROSPECT_STATUSES.has(p.status) ? p.status : 'Not called',
-      notes: cleanStr(p.notes, 600),
-      calledOn: cleanStr(p.calledOn, 20),
-      followUp: cleanStr(p.followUp, 20),
-      seeded: !!p.seeded,
-    }));
+    .map((p, i) => {
+      // Public emails from the seed fill in once for seeded leads saved before
+      // emails were added. A saved email (even a cleared one) is kept as it is.
+      const hasEmailField = typeof p.email === 'string';
+      const seedEmail = p.seeded ? (seedEmailByCompany.get(String(p.company || '').toLowerCase()) || '') : '';
+      return {
+        id: typeof p.id === 'string' && p.id ? p.id : 'pr_' + String(i + 1).padStart(2, '0'),
+        company: cleanStr(p.company, 120) || 'Untitled shop',
+        contact: cleanStr(p.contact, 80),
+        phone: cleanStr(p.phone, 40),
+        city: cleanStr(p.city, 80),
+        province: cleanStr(p.province, 40),
+        priority: [1, 2, 3].includes(Number(p.priority)) ? Number(p.priority) : 3,
+        fitNote: cleanStr(p.fitNote, 300),
+        email: hasEmailField ? cleanStr(p.email, 120) : seedEmail,
+        website: cleanStr(p.website, 200),
+        status: PROSPECT_STATUSES.has(p.status) ? p.status : 'Not called',
+        notes: cleanStr(p.notes, 600),
+        calledOn: cleanStr(p.calledOn, 20),
+        emailedOn: cleanStr(p.emailedOn, 20),
+        followUp: cleanStr(p.followUp, 20),
+        seeded: !!p.seeded,
+      };
+    });
 
   // Shops saved before newer updates get the new defaults.
   for (const shop of d.shops) {
@@ -758,6 +771,9 @@ function widgetConfig(shop) {
 }
 function cleanStr(v, max) {
   return String(v == null ? '' : v).trim().slice(0, max);
+}
+function isEmail(v) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || ''));
 }
 function moneyOr(v, fallback) {
   if (v === undefined || v === null || v === '') return fallback;
@@ -2338,6 +2354,8 @@ async function handler(req, res) {
     if (pathname === '/api/prospects' && method === 'POST') {
       const body = parseJson(await readBody(req, 32 * 1024));
       if (!body || !cleanStr(body.company, 120)) return sendJson(res, 400, { error: 'Company name is required' });
+      const newEmail = cleanStr(body.email, 120);
+      if (newEmail && !isEmail(newEmail)) return sendJson(res, 400, { error: 'Email address looks wrong' });
       const p = {
         id: uid('pr'),
         company: cleanStr(body.company, 120),
@@ -2347,10 +2365,12 @@ async function handler(req, res) {
         province: cleanStr(body.province, 40),
         priority: [1, 2, 3].includes(Number(body.priority)) ? Number(body.priority) : 3,
         fitNote: cleanStr(body.fitNote, 300),
+        email: newEmail,
         website: cleanStr(body.website, 200),
         status: 'Not called',
         notes: '',
         calledOn: '',
+        emailedOn: '',
         followUp: '',
         seeded: false,
         createdAt: nowIso(),
@@ -2385,9 +2405,15 @@ async function handler(req, res) {
           if ([1, 2, 3].includes(pr)) p.priority = pr;
         }
         if (body.fitNote !== undefined) p.fitNote = cleanStr(body.fitNote, 300);
+        if (body.email !== undefined) {
+          const e = cleanStr(body.email, 120);
+          if (e && !isEmail(e)) return sendJson(res, 400, { error: 'Email address looks wrong' });
+          p.email = e;
+        }
         if (body.website !== undefined) p.website = cleanStr(body.website, 200);
         if (body.notes !== undefined) p.notes = cleanStr(body.notes, 600);
         if (body.calledOn !== undefined) p.calledOn = cleanStr(body.calledOn, 20);
+        if (body.emailedOn !== undefined) p.emailedOn = cleanStr(body.emailedOn, 20);
         if (body.followUp !== undefined) p.followUp = cleanStr(body.followUp, 20);
         p.updatedAt = nowIso();
         saveDb();

@@ -12,6 +12,15 @@
   var selectedProspectId = null;
   var salesName = '';
   try { salesName = localStorage.getItem('lc_sales_name') || ''; } catch (e) {}
+  var salesSignoff = { phone: '', email: '', address: '' };
+  try {
+    var savedSignoff = JSON.parse(localStorage.getItem('lc_sales_signoff') || '{}');
+    if (savedSignoff && typeof savedSignoff === 'object') {
+      salesSignoff.phone = String(savedSignoff.phone || '');
+      salesSignoff.email = String(savedSignoff.email || '');
+      salesSignoff.address = String(savedSignoff.address || '');
+    }
+  } catch (e) {}
   var PROSPECT_STATUSES = ['Not called', 'No answer', 'Callback', 'Demo booked', 'Emailed', 'YES', 'No', 'Do not call'];
   var keepShopId = null;
   var attachNote = null;
@@ -73,6 +82,11 @@
   }
   function todayStr() {
     var d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  function addDaysStr(days) {
+    var d = new Date();
+    d.setDate(d.getDate() + days);
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   }
   function daysBetween(a, b) {
@@ -980,6 +994,105 @@
     return lines.join('\n');
   }
 
+  function firstContactName(p) {
+    var rawContact = String(p.contact || '').replace(/\(.*?\)/g, '').trim();
+    return rawContact ? rawContact.split(/\s+and\s+|,/)[0].trim().split(/\s+/)[0] : '';
+  }
+
+  function signoffMissing() {
+    var missing = [];
+    if (!salesName.trim()) missing.push('your name');
+    if (!salesSignoff.email.trim() && !salesSignoff.phone.trim()) missing.push('your email or phone');
+    if (!salesSignoff.address.trim()) missing.push('your mailing address');
+    return missing;
+  }
+
+  function emailWarnText() {
+    var missing = signoffMissing();
+    if (!missing.length) return '';
+    return 'Before you send: open "Your sign-off for scripts and emails" above and add ' + missing.join(', ') + '. Canadian anti-spam law needs these in the email.';
+  }
+
+  function outreachEmailFor(p) {
+    var origin = (typeof location !== 'undefined' && /^https?:/.test(location.protocol)) ? location.origin : '';
+    var first = firstContactName(p);
+    var fit = String(p.fitNote || '').trim();
+    if (fit && !/[.!?]$/.test(fit)) fit += '.';
+    var phone = salesSignoff.phone.trim();
+    var mail = salesSignoff.email.trim();
+    var addr = salesSignoff.address.trim();
+    var lines = [];
+    lines.push('Hi ' + (first || 'there') + ',');
+    lines.push('');
+    lines.push('I came across ' + p.company + (p.city ? ' in ' + p.city : '') + '.' + (fit ? ' I saw on your website: ' + fit : ''));
+    lines.push('');
+    lines.push('I run LeadCatcher, a missed-call service for HVAC shops. I give your shop a LeadCatcher number for customers to call. The call rings your phone first. If you do not answer, the caller gets a text in under a minute. The AI can also answer the call, take the problem, name, and address, and send the lead to your phone. You install nothing. Any phone works, even an iPhone.');
+    lines.push('');
+    if (origin) {
+      lines.push('Try the 2-minute demo here: ' + origin + '/phone');
+      lines.push('');
+    }
+    lines.push('Setup is $199 for the first three shops (normal $400), then $249 a month. Try it for 14 days. If you do not like it, I refund the setup fee.');
+    lines.push('');
+    lines.push('Want one of the first three spots? Reply to this email' + (phone ? ' or call me at ' + phone : '') + '.');
+    lines.push('');
+    lines.push(salesName.trim() || '[your name]');
+    var bits = [];
+    if (mail) bits.push(mail);
+    if (phone) bits.push(phone);
+    if (bits.length) lines.push(bits.join(' \u00b7 '));
+    lines.push(addr || '[your mailing address]');
+    lines.push('Do not want more emails? Reply "stop" and I will not email you again.');
+    return {
+      to: String(p.email || '').trim(),
+      subject: 'Missed calls at ' + p.company,
+      body: lines.join('\n'),
+    };
+  }
+
+  function mailtoFor(to, subject, body) {
+    return 'mailto:' + encodeURIComponent(String(to || '')).replace(/%40/g, '@') +
+      '?subject=' + encodeURIComponent(String(subject || '')) +
+      '&body=' + encodeURIComponent(String(body || ''));
+  }
+
+  function outreachHtml(p) {
+    var status = p.status || 'Not called';
+    if (status === 'Do not call' || status === 'No') {
+      return '<div class="script-head"><h4>Outreach email</h4></div>' +
+        '<p class="outreach-warn">This lead is marked ' + esc(status) + '. Do not email this lead.</p>';
+    }
+    if (!String(p.email || '').trim()) {
+      return '<div class="script-head"><h4>Outreach email</h4></div>' +
+        '<p class="muted small">No public email found for this lead yet. Type one in the Email box above and click <strong>Save lead</strong>.</p>';
+    }
+    var m = outreachEmailFor(p);
+    var warn = emailWarnText();
+    return '<div class="script-head"><h4>Outreach email</h4>' +
+        '<div class="outreach-actions">' +
+          '<button class="btn ghost small" type="button" id="prCopyEmail">Copy email</button>' +
+          '<a class="btn ghost small" id="prOpenEmail" href="' + esc(mailtoFor(m.to, m.subject, m.body)) + '">Open in email app</a>' +
+          '<button class="btn small" type="button" id="prMarkEmailed">Mark as emailed</button>' +
+        '</div></div>' +
+      '<p class="outreach-warn" id="prEmailWarn"' + (warn ? '' : ' hidden') + '>' + esc(warn) + '</p>' +
+      '<label class="outreach-field">Subject<input id="prEmailSubject" maxlength="160" value="' + esc(m.subject) + '"></label>' +
+      '<label class="outreach-field">Message<textarea id="prEmailBody" rows="14">' + esc(m.body) + '</textarea></label>' +
+      '<p class="muted small">To: ' + esc(m.to) + '. Send it from your own email, then click <strong>Mark as emailed</strong>. If a lead says "stop", set Status to Do not call and do not email again.</p>';
+  }
+
+  function refreshOutreachDraft() {
+    var p = currentProspect();
+    var body = $('prEmailBody');
+    if (!p || !body) return;
+    var m = outreachEmailFor(p);
+    if ($('prEmailSubject')) $('prEmailSubject').value = m.subject;
+    body.value = m.body;
+    var warn = $('prEmailWarn');
+    if (warn) { var txt = emailWarnText(); warn.textContent = txt; warn.hidden = !txt; }
+    var a = $('prOpenEmail');
+    if (a) a.setAttribute('href', mailtoFor(m.to, $('prEmailSubject').value, body.value));
+  }
+
   function currentProspect() {
     return (state.prospects || []).find(function (p) { return p.id === selectedProspectId; });
   }
@@ -1023,13 +1136,14 @@
     }).join('');
     var tel = telHref(p.phone);
     box.innerHTML =
-      '<div class="row"><span class="badge info">Rank ' + rank + ' of ' + ranked.length + '</span><span class="badge">Fit score ' + esc(p.score) + '</span><span class="badge">Priority ' + esc(p.priority) + '</span></div>' +
+      '<div class="row"><span class="badge info">Rank ' + rank + ' of ' + ranked.length + '</span><span class="badge">Fit score ' + esc(p.score) + '</span><span class="badge">Priority ' + esc(p.priority) + '</span>' + (p.emailedOn ? '<span class="badge info">Emailed ' + esc(p.emailedOn) + '</span>' : '') + '</div>' +
       '<h3>' + esc(p.company) + '</h3>' +
       '<p class="muted small">' + (p.contact ? 'Contact: ' + esc(p.contact) + ' · ' : '') + (tel ? '<a class="tel-link" href="' + esc(tel) + '">' + esc(p.phone) + '</a>' : 'No phone') + (p.website ? ' · <a class="tel-link" href="' + esc(p.website) + '" target="_blank" rel="noopener">Website</a>' : '') + '</p>' +
       '<div class="detail-grid">' +
         '<label class="span-2">Company<input id="prCompany" maxlength="120" value="' + esc(p.company) + '"></label>' +
         '<label>Owner or contact name<input id="prContact" maxlength="80" value="' + esc(p.contact || '') + '"></label>' +
         '<label>Phone<input id="prPhone" maxlength="40" value="' + esc(p.phone || '') + '"></label>' +
+        '<label class="span-2">Email<input id="prEmail" type="email" maxlength="120" value="' + esc(p.email || '') + '" placeholder="info@shop.ca"></label>' +
         '<label>City<input id="prCity" maxlength="80" value="' + esc(p.city || '') + '"></label>' +
         '<label>Province / state<input id="prProvince" maxlength="40" value="' + esc(p.province || '') + '"></label>' +
         '<label>Priority<select id="prPriority">' + prOpts + '</select></label>' +
@@ -1043,7 +1157,16 @@
       '<div class="row" style="margin-top:10px"><button class="btn small" type="button" id="prSave">Save lead</button><button class="btn ghost small danger" type="button" id="prDelete">Delete lead</button></div>' +
       '<div class="script-head"><h4>Call script for this lead</h4><button class="btn ghost small" type="button" id="prCopyScript">Copy script</button></div>' +
       '<pre class="script-box" id="prScript">' + esc(scriptFor(p)) + '</pre>' +
-      '<p class="muted small">The script changes with this lead\'s name, city, priority, and fit note. Put your name in "Your name for scripts" at the top.</p>';
+      '<p class="muted small">The script changes with this lead\'s name, city, priority, and fit note. Put your name in "Your sign-off for scripts and emails" at the top.</p>' +
+      outreachHtml(p);
+  }
+
+  function saveSignoff() {
+    salesSignoff.phone = $('signoffPhone') ? $('signoffPhone').value.trim() : '';
+    salesSignoff.email = $('signoffEmail') ? $('signoffEmail').value.trim() : '';
+    salesSignoff.address = $('signoffAddress') ? $('signoffAddress').value.trim() : '';
+    try { localStorage.setItem('lc_sales_signoff', JSON.stringify(salesSignoff)); } catch (e) {}
+    refreshOutreachDraft();
   }
 
   $('salesName').addEventListener('input', function () {
@@ -1052,6 +1175,13 @@
     var p = currentProspect();
     var box = $('prScript');
     if (p && box) box.textContent = scriptFor(p);
+    refreshOutreachDraft();
+  });
+  ['signoffPhone', 'signoffEmail', 'signoffAddress'].forEach(function (id) {
+    var el = $(id);
+    if (!el) return;
+    el.value = id === 'signoffPhone' ? salesSignoff.phone : id === 'signoffEmail' ? salesSignoff.email : salesSignoff.address;
+    el.addEventListener('input', saveSignoff);
   });
 
   $('prospectList').addEventListener('click', function (e) {
@@ -1061,11 +1191,43 @@
     renderProspects();
   });
 
+  $('prospectDetail').addEventListener('input', function (e) {
+    if (!e.target || (e.target.id !== 'prEmailSubject' && e.target.id !== 'prEmailBody')) return;
+    var p = currentProspect();
+    var a = $('prOpenEmail');
+    if (p && a && $('prEmailSubject') && $('prEmailBody')) {
+      a.setAttribute('href', mailtoFor(p.email || '', $('prEmailSubject').value, $('prEmailBody').value));
+    }
+  });
+
   $('prospectDetail').addEventListener('click', async function (e) {
     var p = currentProspect();
     if (!p) return;
     if (e.target.closest('#prCopyScript')) {
       copyText(scriptFor(p)).then(function () { toast('Script copied'); }).catch(function () { toast('Copy failed'); });
+      return;
+    }
+    if (e.target.closest('#prCopyEmail')) {
+      var subj = $('prEmailSubject') ? $('prEmailSubject').value.trim() : '';
+      var msg = $('prEmailBody') ? $('prEmailBody').value : '';
+      copyText('To: ' + (p.email || '') + '\nSubject: ' + subj + '\n\n' + msg).then(function () { toast('Email copied: paste it into your email app'); }).catch(function () { toast('Copy failed'); });
+      return;
+    }
+    if (e.target.closest('#prMarkEmailed')) {
+      var emailNow = $('prEmail') ? $('prEmail').value.trim() : (p.email || '');
+      try {
+        await api('/api/prospects/' + encodeURIComponent(p.id), {
+          method: 'PATCH',
+          body: {
+            email: emailNow,
+            status: 'Emailed',
+            emailedOn: todayStr(),
+            followUp: p.followUp || addDaysStr(2),
+          },
+        });
+        toast(p.followUp ? 'Marked as emailed' : 'Marked as emailed. Follow up in 2 days.');
+        await fetchState();
+      } catch (err) { if (err.message !== 'locked') toast(err.message); }
       return;
     }
     if (e.target.closest('#prDelete')) {
@@ -1083,6 +1245,7 @@
         company: $('prCompany').value.trim(),
         contact: $('prContact').value.trim(),
         phone: $('prPhone').value.trim(),
+        email: $('prEmail') ? $('prEmail').value.trim() : '',
         city: $('prCity').value.trim(),
         province: $('prProvince').value.trim(),
         priority: Number($('prPriority').value),
@@ -1108,6 +1271,7 @@
       company: $('pCompany').value.trim(),
       contact: $('pContact').value.trim(),
       phone: $('pPhone').value.trim(),
+      email: $('pEmail') ? $('pEmail').value.trim() : '',
       city: $('pCity').value.trim(),
       province: $('pProvince').value.trim(),
       priority: Number($('pPriority').value),

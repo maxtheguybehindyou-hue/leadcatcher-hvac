@@ -458,6 +458,10 @@ code {
 /* Sales leads, add-ons, billing */
 .inline-label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: #334155; }
 .inline-label input { font-weight: 400; }
+.signoff { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 14px; background: #f8fafc; }
+.signoff summary { cursor: pointer; }
+.signoff-note { margin: 8px 0 0; }
+.signoff-grid { margin-top: 10px; }
 .prospect-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 1.05fr); gap: 16px; align-items: start; }
 .prospect-list { display: flex; flex-direction: column; gap: 8px; max-height: 780px; overflow-y: auto; padding-right: 4px; }
 .prospect-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 11px; padding: 9px 11px; cursor: pointer; background: #fff; }
@@ -480,6 +484,11 @@ code {
 .script-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
 .script-head h4 { margin: 0; }
 .script-box { white-space: pre-wrap; background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; padding: 12px; font-size: 13.5px; line-height: 1.55; margin: 8px 0; font-family: inherit; }
+.outreach-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.outreach-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: #334155; margin-top: 8px; }
+.outreach-field input, .outreach-field textarea { font: inherit; font-weight: 400; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; width: 100%; background: #fff; color: var(--ink); }
+.outreach-field textarea { resize: vertical; min-height: 220px; line-height: 1.5; }
+.outreach-warn { background: #fef3c7; border: 1px solid #fcd34d; color: #7c2d12; border-radius: 9px; padding: 8px 10px; font-size: 13px; margin: 8px 0 0; }
 a.tel-link { color: var(--brand); font-weight: 600; text-decoration: none; }
 a.tel-link:hover { text-decoration: underline; }
 .addon-box { background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
