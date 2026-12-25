@@ -14,6 +14,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const mailer = require('./mailer');
+const outreach = require('./outreach');
 
 // Load a local .env file next to server.js if one exists. Values already set
 // in the environment (for example on Render) are not overwritten.
@@ -55,6 +57,17 @@ const AI_BASE = (process.env.AI_BASE_URL || 'https://api.openai.com/v1').replace
 const AI_MODEL = process.env.AI_MODEL || 'gpt-4o-mini';
 const DASH_KEY = process.env.DASHBOARD_KEY || '';
 const BASE_URL = (process.env.BASE_URL || '').replace(/\/+$/, '');
+// Automatic follow-ups: the app sends due follow-ups from this Gmail account
+// when a Gmail App Password and the cron key are set (see README).
+const GMAIL_USER = process.env.GMAIL_USER || 'bigspider235@gmail.com';
+const GMAIL_APP_PASSWORD = String(process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
+const OUTREACH_CRON_KEY = process.env.OUTREACH_CRON_KEY || '';
+const SALES_SIGNOFF = {
+  name: process.env.SALES_NAME || 'Max Bouchard',
+  email: process.env.SALES_EMAIL || GMAIL_USER,
+  phone: process.env.SALES_PHONE || '250-207-5571',
+  address: process.env.SALES_ADDRESS || '4820 Forbidden Plateau Road',
+};
 const TWILIO_VALIDATE = process.env.TWILIO_VALIDATE !== 'false';
 const KEEP_DOC_KINDS = ['bill', 'loa'];
 const KEEP_DOC_MAX = 5 * 1024 * 1024; // 5 MB for each port paper
@@ -358,6 +371,8 @@ function normalizeDb(data) {
         calledOn: cleanStr(p.calledOn, 20),
         emailedOn: cleanStr(p.emailedOn, 20),
         followUp: cleanStr(p.followUp, 20),
+        autoFollowUps: Number.isFinite(Number(p.autoFollowUps)) ? Math.max(0, Math.min(9, Math.floor(Number(p.autoFollowUps)))) : 0,
+        lastAutoAt: cleanStr(p.lastAutoAt, 40),
         seeded: !!p.seeded,
       };
     });
@@ -1648,6 +1663,49 @@ function authorized(req) {
   if (!DASH_KEY) return true;
   return req.headers['x-dashboard-key'] === DASH_KEY;
 }
+function keyMatches(given, expected) {
+  const a = crypto.createHash('sha256').update(String(given || '')).digest();
+  const b = crypto.createHash('sha256').update(String(expected || '')).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+// One run of the automatic follow-up worker (also used by /api/outreach/cron).
+async function runOutreachNow(dry) {
+  const cfg = Object.assign({
+    user: GMAIL_USER,
+    pass: GMAIL_APP_PASSWORD,
+    origin: BASE_URL || 'https://leadcatcher-hvac.onrender.com',
+  }, SALES_SIGNOFF);
+  const now = new Date();
+  const summary = await outreach.runFollowUps({
+    prospects: db.prospects,
+    cfg: cfg,
+    now: now,
+    dryRun: !!dry,
+    enforceWindow: !dry,
+    sendMail: mailer.sendMail,
+    hasReply: function (addr, sinceDate) {
+      return mailer.hasReplyFrom({ user: GMAIL_USER, pass: GMAIL_APP_PASSWORD, from: addr, since: sinceDate });
+    },
+    save: function () { saveDb(); },
+  });
+  if (!dry) {
+    db.outreach = {
+      at: now.toISOString(),
+      date: summary.date,
+      inWindow: summary.inWindow,
+      configured: summary.configured,
+      due: summary.due,
+      sent: summary.sent.length,
+      skipped: summary.skipped.length,
+      errors: summary.errors.length,
+      deferred: summary.deferred,
+      message: summary.message || '',
+    };
+    saveDb();
+  }
+  return summary;
+}
 function verifyTwilio(req, raw, params) {
   if (!TWILIO_TOKEN || !TWILIO_VALIDATE) return true;
   const sig = req.headers['x-twilio-signature'];
@@ -2077,6 +2135,15 @@ async function handler(req, res) {
     if (pathname === '/api/health' && method === 'GET') {
       return sendJson(res, 200, { ok: true, ai: !!AI_KEY, twilio: twilioConfigured(), remoteStore: remoteEnabled(), voicePickup: true, numbers: true });
     }
+    // Automatic follow-up worker. GitHub Actions (or any scheduler) calls
+    // this every hour with the x-cron-key header. No dashboard key needed.
+    if (pathname === '/api/outreach/cron' && (method === 'GET' || method === 'POST')) {
+      if (!OUTREACH_CRON_KEY) return sendJson(res, 503, { error: 'OUTREACH_CRON_KEY is not set on Render' });
+      const given = req.headers['x-cron-key'] || url.searchParams.get('key') || '';
+      if (!keyMatches(given, OUTREACH_CRON_KEY)) return sendJson(res, 401, { error: 'Wrong cron key' });
+      const summary = await runOutreachNow(url.searchParams.get('dry') === '1');
+      return sendJson(res, 200, summary);
+    }
     if (!authorized(req)) return sendJson(res, 401, { error: 'locked' });
 
     if (pathname === '/api/status' && method === 'GET') {
@@ -2115,6 +2182,11 @@ async function handler(req, res) {
           dashboardLock: !!DASH_KEY,
           baseUrl: BASE_URL,
           remoteStore: remoteEnabled(),
+          outreach: {
+            configured: !!(GMAIL_USER && GMAIL_APP_PASSWORD),
+            cronKeySet: !!OUTREACH_CRON_KEY,
+            last: db.outreach || null,
+          },
         },
       });
     }
@@ -2471,6 +2543,8 @@ async function handler(req, res) {
         calledOn: '',
         emailedOn: '',
         followUp: '',
+        autoFollowUps: 0,
+        lastAutoAt: '',
         seeded: false,
         createdAt: nowIso(),
       };

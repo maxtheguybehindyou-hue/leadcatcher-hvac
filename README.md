@@ -49,8 +49,32 @@ Copy `.env.example` to `.env` for local runs, or set these on your host. The app
 | `AI_MODEL` | Model name. Default `gpt-4o-mini`. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Free Upstash Redis REST credentials. Keeps lead data across Render free restarts. Optional locally. |
 | `STORE_KEY` | Key name in the remote store. Default `leadcatcher:db`. |
+| `GMAIL_USER` | Gmail address the automatic follow-ups send from. Default `bigspider235@gmail.com`. |
+| `GMAIL_APP_PASSWORD` | Gmail App Password (16 letters, no spaces) for the automatic follow-ups and the reply check. Turns on the automatic worker. |
+| `OUTREACH_CRON_KEY` | Long random secret for `/api/outreach/cron`. Without it, the endpoint is off. |
+| `SALES_NAME`, `SALES_EMAIL`, `SALES_PHONE`, `SALES_ADDRESS` | Sign-off for automatic follow-ups. Defaults are the current sign-off. |
 
 Data is stored in `data/db.json` (or `DATA_DIR`). On Render, free instances sleep and lose local files on redeploy. Add the free Upstash store below to keep data safe.
+
+## Automatic follow-ups (no one at the keyboard)
+
+With `GMAIL_APP_PASSWORD` and `OUTREACH_CRON_KEY` set, the app sends follow-up 1 and follow-up 2 by itself from your Gmail account.
+
+- **What it sends:** the same two follow-ups as the **Follow-up emails** box in the **Sales leads** tab. It sends from `GMAIL_USER` (default `bigspider235@gmail.com`) with the sign-off from `SALES_NAME`, `SALES_EMAIL`, `SALES_PHONE`, and `SALES_ADDRESS`.
+- **When it sends:** only on weekdays between 8:00 and 17:00 Pacific time, when the lead is still **Emailed**, its **Follow up** date is today or earlier, and the Gmail inbox has no message from the lead's address since two days before **Emailed on**. The worker sends at most 12 emails in one run.
+- **After a send:** it adds a note to the lead. After follow-up 1 it sets **Follow up** to 7 days later. After follow-up 2 it clears **Follow up**. If it finds a message from the lead in the inbox, it sends nothing and clears **Follow up** with a note that asks you to read the reply.
+- **How it starts:** call `POST /api/outreach/cron` with the header `x-cron-key: <OUTREACH_CRON_KEY>`. The included GitHub Actions workflow `.github/workflows/outreach-cron.yml` calls it every hour. Add the repo secret `OUTREACH_CRON_KEY` with the same value as on Render. `POST /api/outreach/cron?dry=1` (with the header) lists what would be sent and changes nothing.
+- **Where to see the last run:** in `/api/state` under `config.outreach` and in the Upstash data under `outreach`.
+
+### Make a Gmail App Password (about 2 minutes)
+
+1. Open `https://myaccount.google.com/security`. Turn on **2-Step Verification** when it is off.
+2. Open `https://myaccount.google.com/apppasswords`. Type a name, for example `LeadCatcher`, and click **Create**.
+3. Copy the 16-letter password (Google may show spaces; spaces are ignored).
+4. On Render: your service > **Environment** > **Add Environment Variable**. Key: `GMAIL_APP_PASSWORD`. Value: the 16-letter password. Save. Render redeploys the service.
+5. In Gmail: **Settings** > **See all settings** > **Forwarding and POP/IMAP** > **Enable IMAP** > **Save Changes**. The worker reads the inbox through IMAP to check for replies before it sends. If IMAP is off, the worker sends nothing and reports the error.
+
+Make `OUTREACH_CRON_KEY` a long random value (for example `openssl rand -hex 24`). Set it on Render and add the same value as a GitHub repo secret named `OUTREACH_CRON_KEY` (repo **Settings** > **Secrets and variables** > **Actions**). The repo is public, so the workflow file holds no secret; the key lives only in the repo secret and on Render.
 
 ## Host it for free on Render
 
@@ -175,11 +199,11 @@ Render (or any Node.js host):
 - The phone service needs Twilio and costs money: about $1–2 per shop a month for the number plus small use fees. There is no free cloud phone service.
 - The dashboard and the public phone demo do not need Twilio. Only real calls and texts need it.
 - The Billing tab does not charge cards. It records payments you receive yourself and moves the next bill date.
-- Sales leads use the public business names, phone numbers, and email addresses from `prospects.csv` (seeded from `prospects-seed.json`). Call business lines only. Send sales emails from your own email account. The app does not send email by itself.
+- Sales leads use the public business names, phone numbers, and email addresses from `prospects.csv` (seeded from `prospects-seed.json`). Call business lines only. First emails and replies are sent by hand from your own email account. Follow-ups can go out by themselves when `GMAIL_APP_PASSWORD` and `OUTREACH_CRON_KEY` are set (see Automatic follow-ups).
 
 ## Billing, add-ons, and sales leads
 
 - **Add-ons:** the built-in add-on is the website chat bot ($49 a month by default; change the price or add new add-ons in **Billing**). Each shop gets only the add-ons you tick for it, in the shop form or in the add-on card.
 - **Bills:** each shop has a one-time setup fee (default $199), a monthly fee (default $249), and a billing start date. The monthly bill is the monthly fee plus that shop's add-ons. **Record monthly payment** stores an invoice with the period and moves the next bill date one month forward. **Undo last payment** removes the newest payment and moves the date back. Setup payments are recorded once. Payments are recorded by hand; the app does not charge cards.
 - **Sales leads:** the 39 shops from `prospects.csv` are seeded from `prospects-seed.json`. Each has a fit score (priority, owner contact, 24/7 or emergency service, owner-run or family-owned, phone, website; "No" and "Do not call" lower it). The list sorts by score, so the best-fit shops are on top. The call script is built from the selected lead's name, city, priority, and fit note. Add your own leads with **Add a sales lead**.
-- **Sales lead emails:** 34 of the 39 seeded leads have a public business email found on the company's own website. Email addresses fill in once for leads saved before emails were added; a typed or cleared email is kept. Click a lead to see a ready email built from its name, city, fit note, and your sign-off. Open **Your sign-off for scripts and emails** at the top of the tab and fill in your name, phone, email, and mailing address. Canadian anti-spam law needs your name, mailing address, and a way to opt out in the email; the ready email includes a reply "stop" line. Use **Copy email** or **Open in email app**, send it from your own email account, then click **Mark as emailed**. That sets Status to Emailed, adds today as **Emailed on**, and sets a follow-up date 2 days out when none is set. A lead marked No or Do not call cannot be emailed from the app. If a lead replies "stop", set Status to Do not call and do not email again. Leads without a public email show a note; type an email in the lead form to add one. After a lead is marked Emailed, **Follow-up emails** opens below the first email with two more drafts: a short nudge for 2-3 days later, then a last note for about a week later. Each has **Copy follow-up** and **Open in email app**. No reply after the second follow-up? Set Status to No. If a lead replies "stop", set Status to Do not call and do not email again.
+- **Sales lead emails:** 34 of the 39 seeded leads have a public business email found on the company's own website. Email addresses fill in once for leads saved before emails were added; a typed or cleared email is kept. Click a lead to see a ready email built from its name, city, fit note, and your sign-off. Open **Your sign-off for scripts and emails** at the top of the tab and fill in your name, phone, email, and mailing address. Canadian anti-spam law needs your name, mailing address, and a way to opt out in the email; the ready email includes a reply "stop" line. Use **Copy email** or **Open in email app**, send it from your own email account, then click **Mark as emailed**. That sets Status to Emailed, adds today as **Emailed on**, and sets a follow-up date 2 days out when none is set. A lead marked No or Do not call cannot be emailed from the app. If a lead replies "stop", set Status to Do not call and do not email again. Leads without a public email show a note; type an email in the lead form to add one. After a lead is marked Emailed, **Follow-up emails** opens below the first email with two more drafts: a short nudge for 2-3 days later, then a last note for about a week later. Each has **Copy follow-up** and **Open in email app**. No reply after the second follow-up? Set Status to No. If a lead replies "stop", set Status to Do not call and do not email again. The app can also send these follow-ups by itself (see Automatic follow-ups).
