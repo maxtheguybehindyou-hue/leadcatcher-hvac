@@ -1,0 +1,26 @@
+name: Temp apply outreach worker patch
+on:
+  push:
+    branches: [deploy-outreach-1225]
+permissions:
+  contents: write
+jobs:
+  apply:
+    if: github.event.head_commit.message == 'Temp deploy workflow for automatic outreach worker'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: deploy-outreach-1225
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 60 -o /tmp/patch.diff https://dpaste.com/FGYKEQS5H.txt
+          echo "9cb28b3e010c7f9ac970e50fab78aa1fb1c6b0a68fdf85341079d1f4a471ad22  /tmp/patch.diff" | sha256sum -c -
+          git config user.name "LeadCatcher Deploy"
+          git config user.email "leadcatcher-deploy@users.noreply.github.com"
+          git apply --whitespace=nowarn /tmp/patch.diff
+          git rm -q .github/workflows/deploy-tmp-outreach.yml
+          git add -A
+          git commit -m "Automatic follow-up worker: hourly GitHub Actions cron, Gmail SMTP and IMAP"
+          git push origin HEAD:deploy-outreach-1225
