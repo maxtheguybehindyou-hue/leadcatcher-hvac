@@ -1,4 +1,4 @@
-name: Temp apply outreach worker patch
+name: Temp apply outreach worker patch v2
 on:
   push:
     branches: [deploy-outreach-1225]
@@ -6,7 +6,7 @@ permissions:
   contents: write
 jobs:
   apply:
-    if: github.event.head_commit.message == 'Temp deploy workflow for automatic outreach worker'
+    if: github.event.head_commit.message == 'Temp deploy workflow for automatic outreach worker v2'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,8 +15,8 @@ jobs:
       - name: Apply patch and push
         run: |
           set -euo pipefail
-          curl -fsS --max-time 60 -o /tmp/patch.diff https://dpaste.com/FGYKEQS5H.txt
-          echo "9cb28b3e010c7f9ac970e50fab78aa1fb1c6b0a68fdf85341079d1f4a471ad22  /tmp/patch.diff" | sha256sum -c -
+          curl -fsS --max-time 60 -o /tmp/patch.diff https://dpaste.com/C5CMEMBML.txt
+          echo "e31b5bd45810e9f5c18a5a087aa811e9ac05145fdb0b1dfd7af3b5bdb1073df0  /tmp/patch.diff" | sha256sum -c -
           git config user.name "LeadCatcher Deploy"
           git config user.email "leadcatcher-deploy@users.noreply.github.com"
           git apply --whitespace=nowarn /tmp/patch.diff
