@@ -1,0 +1,52 @@
+name: LeadCatcher outreach worker
+
+# Calls the app every hour. The app sends only follow-ups that are due, on
+# weekdays between 8:00 and 17:00 Pacific time, and never to a lead who
+# already wrote to the Gmail inbox. Nothing is sent while GMAIL_APP_PASSWORD
+# is not set on Render.
+#
+# Setup: add the repo secret OUTREACH_CRON_KEY with the same value as the
+# OUTREACH_CRON_KEY environment variable on Render.
+
+on:
+  schedule:
+    - cron: '7 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: outreach-cron
+  cancel-in-progress: false
+
+jobs:
+  follow-ups:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Run due follow-ups
+        env:
+          CRON_KEY: ${{ secrets.OUTREACH_CRON_KEY }}
+          APP_URL: https://leadcatcher-hvac.onrender.com
+        run: |
+          ok=0
+          for attempt in 1 2 3; do
+            code=$(curl -sS -o /tmp/outreach.json -w '%{http_code}' --max-time 100 -X POST -H "x-cron-key: $CRON_KEY" "$APP_URL/api/outreach/cron") || code=000
+            echo "Attempt $attempt: HTTP $code"
+            if [ "$code" = "200" ]; then ok=1; break; fi
+            sleep 20
+          done
+          python3 - <<'PY'
+          import json
+          try:
+              d = json.load(open('/tmp/outreach.json'))
+          except Exception:
+              d = {}
+          keys = ['ok', 'at', 'inWindow', 'configured', 'due', 'deferred', 'message']
+          print({k: d.get(k) for k in keys if k in d})
+          print('sent', len(d.get('sent') or []), 'skipped', len(d.get('skipped') or []), 'errors', len(d.get('errors') or []))
+          for e in (d.get('errors') or [])[:3]:
+              print('error', e.get('id'), '-', e.get('error'))
+          PY
+          [ "$ok" = "1" ]
