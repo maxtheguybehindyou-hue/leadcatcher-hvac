@@ -2522,6 +2522,28 @@ async function handler(req, res) {
 
     // ---------------- Sales leads (prospects) ----------------
 
+    // The scheduled runner (GitHub Actions) posts the summary of each run, so
+    // the last run shows in /api/state under config.outreach. Dashboard key needed.
+    if (pathname === '/api/outreach/result' && method === 'POST') {
+      const body = parseJson(await readBody(req, 16 * 1024));
+      if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
+      const num = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.min(100000, Math.floor(Number(v)))) : 0);
+      db.outreach = {
+        at: cleanStr(body.at, 40) || nowIso(),
+        date: cleanStr(body.date, 10),
+        inWindow: body.inWindow === true,
+        configured: body.configured === true,
+        due: num(body.due),
+        sent: num(body.sent),
+        skipped: num(body.skipped),
+        errors: num(body.errors),
+        deferred: num(body.deferred),
+        message: cleanStr(body.message, 200),
+      };
+      saveDb();
+      return sendJson(res, 200, { ok: true, outreach: db.outreach });
+    }
+
     if (pathname === '/api/prospects' && method === 'POST') {
       const body = parseJson(await readBody(req, 32 * 1024));
       if (!body || !cleanStr(body.company, 120)) return sendJson(res, 400, { error: 'Company name is required' });
@@ -2588,6 +2610,8 @@ async function handler(req, res) {
         if (body.calledOn !== undefined) p.calledOn = cleanStr(body.calledOn, 20);
         if (body.emailedOn !== undefined) p.emailedOn = cleanStr(body.emailedOn, 20);
         if (body.followUp !== undefined) p.followUp = cleanStr(body.followUp, 20);
+        if (body.autoFollowUps !== undefined) p.autoFollowUps = Math.max(0, Math.min(9, Math.floor(Number(body.autoFollowUps)) || 0));
+        if (body.lastAutoAt !== undefined) p.lastAutoAt = cleanStr(body.lastAutoAt, 40);
         p.updatedAt = nowIso();
         saveDb();
         return sendJson(res, 200, { prospect: publicProspect(p) });

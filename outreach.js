@@ -190,7 +190,7 @@ async function runFollowUps(opts) {
           p.followUp = '';
           p.lastAutoAt = now.toISOString();
           p.updatedAt = now.toISOString();
-          save();
+          await save(p);
           summary.skipped.push({ id: p.id, company: p.company, to: p.email, step: step, reason: 'reply in inbox' });
           continue;
         }
@@ -218,7 +218,7 @@ async function runFollowUps(opts) {
       p.notes = appendNote(p.notes, line, NOTES_MAX);
       p.lastAutoAt = now.toISOString();
       p.updatedAt = now.toISOString();
-      save();
+      await save(p);
       summary.sent.push({ id: p.id, company: p.company, to: mail.to, step: step });
       if (summary.sent.length < max && attempts < due.length && o.delayMs !== 0) {
         const base = Number.isFinite(Number(o.delayMs)) ? Number(o.delayMs) : 2000;
