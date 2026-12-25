@@ -902,13 +902,101 @@ function getOrCreateLead(shop, phone, source, channel) {
   return lead;
 }
 
+// A real danger right now: gas leak, gas or sulfur smell, a carbon monoxide
+// alarm going off, visible smoke, fire, or trouble breathing. A phrase that
+// is negated ("no gas smell", "furnace will not fire") is not an emergency.
+const EMERGENCY_PATTERNS = [
+  /\bgas\s+leak\b/i,
+  /\b(smell|smells|smelling|smelled)\s+(like\s+|of\s+)?(gas|rotten\s+eggs?|sulfur|sulphur)\b/i,
+  /\b(gas|rotten\s+eggs?|sulfur|sulphur)\s+(smell|odou?r)\b/i,
+  /\b(carbon\s+monoxide|co)\s+(alarm|detector)\b[^.!?]{0,40}\b(going\s+off|went\s+off|beep\w*|sound\w*|ring\w*|alert\w*|trigger\w*|on)\b/i,
+  /\b(carbon\s+monoxide|co)\b[^.!?]{0,25}\b(going\s+off|went\s+off|beep\w*|sounding|alarm\s+(?:is\s+)?on|alarm\s+went)\b/i,
+  /\bsmoke\s+(is\s+)?(coming|pouring|filling|billowing|in\s+(the|my|our)|inside|from\s+(the|my|our))/i,
+  /\b(see|seeing|smell|smelling|smelled)\s+(some\s+)?smoke\b/i,
+  /\bsmoke\b[^.!?]{0,25}\b(coming\s+out|from\s+(the|my|our)|in\s+(the|my|our)|inside)\b/i,
+  /\b(caught|catch(?:ing)?|on)\s+fire\b/i,
+  /\bfire\s+(coming|from\s+the|in\s+the)\b/i,
+  /\b(trouble|hard|struggling)\s+(to\s+)?breath(e|ing)\b/i,
+  /\bcan'?t\s+breathe\b/i,
+];
+// True when one of the words just before a match says it is not there.
+function negatedBefore(text, index) {
+  const before = String(text || '').slice(Math.max(0, index - 40), index);
+  return /\b(no|not|don'?t|doesn'?t|didn'?t|isn'?t|aren'?t|wasn'?t|weren'?t|without|never|nothing|none|haven'?t|hasn'?t|won'?t|can'?t|cannot|zero)\b[^.!?,;]{0,24}$/i.test(before);
+}
+function anyPositiveMatch(text, re) {
+  const t = String(text || '');
+  const flags = re.flags.indexOf('g') === -1 ? re.flags + 'g' : re.flags;
+  const g = new RegExp(re.source, flags);
+  let m;
+  while ((m = g.exec(t))) {
+    if (!negatedBefore(t, m.index)) return true;
+    if (m.index === g.lastIndex) g.lastIndex += 1;
+  }
+  return false;
+}
 function isEmergencyText(text) {
-  return /(gas\s*leak|smell(s|ing)?\s+(like\s+)?(gas|rotten\s+eggs?|sulfur|sulphur)|(rotten\s+egg|sulfur|sulphur)\s+smell|gas\s+smell|carbon\s+monoxide|\bco\s+(alarm|detector)\b|smoke\s+(coming|from)|on\s+fire|\bfire\b(?!\s*up)|can'?t\s+breathe)/i.test(String(text || ''));
+  const t = String(text || '');
+  for (const re of EMERGENCY_PATTERNS) {
+    if (anyPositiveMatch(t, re)) return true;
+  }
+  return false;
+}
+// "Do you fix gas leaks?" is a question about the shop, not a report of a
+// danger in the home. Those get a normal answer.
+function isServiceQuestion(text) {
+  const t = String(text || '').trim();
+  if (!/^(do|does|can|could|would|will|how\s+much|what(?:'s|\s+is)?\s+(?:the\s+)?(?:price|cost|charge)|what\s+do\s+you|when\s+can)\b/i.test(t)) return false;
+  return !/\b(i\s+(?:smell|see|hear|feel)|we\s+(?:smell|see|hear|feel)|my\s+|our\s+|there'?s|there\s+is|right\s+now|just\s+now|since|already)\b/i.test(t);
 }
 // A home with no heat and a baby, an older person, or someone sick is urgent.
 // It is not a gas leak, so the chat must not tell them to leave and call 911.
 function isVulnerableNoHeat(text) {
-  return /(no\s+heat|without\s+heat|heat\s+is\s+out|freezing).{0,40}(baby|infant|newborn|elderly|senior|sick|disabled)|(baby|infant|newborn|elderly|senior|sick|disabled).{0,40}(no\s+heat|without\s+heat|heat\s+is\s+out|freezing)/i.test(String(text || ''));
+  const t = String(text || '');
+  const cold = /\b(no\s+heat|without\s+heat|heat\s+is\s+out|heat\s+is\s+down|freezing|getting\s+cold|no\s+warm\s+air|not\s+heating|furnace\s+(stopped|quit|died|is\s+dead|is\s+out|isn'?t\s+working|is\s+not\s+working|won'?t\s+start|won'?t\s+turn\s+on|broke))\b/i;
+  const who = /\b(baby|infant|newborn|elderly|senior|sick|disabled|toddler|child|kids?)\b/i;
+  if (!cold.test(t) || !who.test(t)) return false;
+  return Math.abs(t.search(cold) - t.search(who)) <= 60;
+}
+// True when the caller says the problem is urgent now, or it is a no-heat /
+// no-cooling call. Negated words ("not urgent", "not an emergency") are not
+// urgent.
+function mentionsUrgency(text) {
+  const t = String(text || '');
+  if (isEmergencyText(t) || isVulnerableNoHeat(t)) return true;
+  if (/\b(not\s+urgent|no\s+rush|can\s+wait|not\s+an?\s+emergency|no\s+emergency|whenever|next\s+week|later\s+this\s+week)\b/i.test(t)) return false;
+  const re = /\b(urgent|emergency|right\s+now|right\s+away|as\s+soon\s+as\s+possible|asap|immediately)\b/gi;
+  let m;
+  while ((m = re.exec(t))) {
+    if (!negatedBefore(t, m.index)) return true;
+  }
+  if (/\b(come|get\s+here|fix|repair|service|visit|someone|technician|tech)\b[^.!?]{0,30}\b(today|tonight|this\s+morning|this\s+afternoon|this\s+evening|now)\b/i.test(t)) return true;
+  if (/\b(no\s+heat|no\s+hot\s+water|without\s+heat|heat\s+is\s+out|no\s+ac|no\s+a\/c|no\s+air\s+conditioning|no\s+cooling|not\s+cooling|freezing)\b/i.test(t)) return true;
+  return false;
+}
+// The reply to the guided question "Is this urgent, or can it wait?"
+function answerSaysUrgent(text) {
+  const t = String(text || '');
+  if (/\b(not\s+urgent|no\s+rush|can\s+wait|not\s+an?\s+emergency|no\s+emergency|next\s+week|whenever|later)\b/i.test(t)) return false;
+  if (/\b(no\s+heat|no\s+ac|no\s+a\/c|no\s+cooling|without\s+heat|freezing|no\s+hot\s+water)\b/i.test(t)) return true;
+  if (/\b(no|nope|nah|not\s+really)\b/i.test(t) && !/\b(yes|yeah|yep|urgent|right\s+now|asap)\b/i.test(t)) return false;
+  return /\b(yes|yeah|yep|yup|sure|urgent|emergency|right\s+now|right\s+away|asap|as\s+soon\s+as\s+possible|immediately|today|tonight|now)\b/i.test(t);
+}
+// Remove negated danger phrases like "no gas smell" so the guided replies
+// do not treat them as a real problem or a real smell.
+function stripNegatedDanger(text) {
+  return String(text || '').replace(/\b(?:no|not|don'?t|doesn'?t|didn'?t|isn'?t|aren'?t|wasn'?t|weren'?t|without|never|haven'?t|hasn'?t|nothing)\b[^.!?,;]{0,24}\b(?:gas|smoke|fumes?|leak\w*|burning|carbon\s+monoxide|co|odou?r|smell\w*)\b/gi, ' ');
+}
+// A short caring line that fits the problem the caller described.
+function problemReplyLine(text) {
+  const t = stripNegatedDanger(text).toLowerCase();
+  if (/(no\s+heat|without\s+heat|heat\s+is\s+out|furnace\s+(stopped|quit|died|is\s+dead|broke)|freezing|getting\s+cold|not\s+heating)/.test(t)) return 'No heat is uncomfortable. I am sorry you are dealing with that.';
+  if (/(no\s+(ac|a\/c|cool\w*)|not\s+cool\w*|no\s+air\s+conditioning|hot\s+in\s+here|too\s+hot)/.test(t)) return 'No cooling in this heat is tough. I am sorry you are dealing with that.';
+  if (/(leak\w*|water\s+(everywhere|coming|dripping)|flood\w*)/.test(t)) return 'A leak can cause damage fast. I am sorry you are dealing with that.';
+  if (/(nois\w*|loud|rattl\w*|bang\w*|squeal\w*|grind\w*|hum\w*)/.test(t)) return 'A strange noise from your system is worth checking. I am sorry you are dealing with that.';
+  if (/(smell\w*|odor|odour|exhaust|burning)/.test(t)) return 'That smell is worth checking soon. I am sorry you are dealing with that.';
+  if (/(not\s+working|won'?t|wont|broke\w*|dead|stopped|no\s+power|blank)/.test(t)) return 'I am sorry your system is not working.';
+  return 'I am sorry you are dealing with that.';
 }
 
 async function alertOwner(shop, lead) {
@@ -1125,9 +1213,7 @@ function harvestLeadFields(lead, body, channel) {
     const a = text.match(/\b\d{1,6}\s+(?:[A-Za-z0-9.'-]+\s+){1,6}(?:street|st|road|rd|avenue|ave|drive|dr|lane|ln|way|court|ct|boulevard|blvd|crescent|cres|place|pl|terrace|ter|highway|hwy|circle|cir)\b[^,.;\n]{0,60}(?:,\s*[A-Za-z .'-]{2,40})?/i);
     if (a) lead.address = cleanStr(a[0], 200);
   }
-  if (/\b(yes|urgent|emergency|right now|asap|today|tonight|no heat|no ac|no cool|cooling|freezing|hot|baby|infant|elderly)\b/i.test(raw)) {
-    lead.urgent = true;
-  }
+  if (mentionsUrgency(raw)) lead.urgent = true;
   if (!lead.issue) {
     const first = db.messages.find((m) => m.leadId === lead.id && m.direction === 'in' && isProblemText(m.body, lead));
     if (first) lead.issue = cleanStr(first.body, 300);
@@ -1216,16 +1302,21 @@ async function askAi(shop, lead, channel, body, history) {
       : 'Your job: collect the caller\'s name, phone number (website chat only, if not known), service address, what they need, and whether it is urgent.',
     'Sound warm, calm, and caring, like a kind person who answers the phone at a local family business.',
     isVoice ? 'Your reply will be spoken out loud on the phone. Use short spoken words. Never use lists, symbols, links, or emojis.' : '',
-    'Answer the caller\'s question in one short, plain line before you ask your question. Only show empathy when the caller has described a real problem. Never apologize for a problem they have not mentioned.',
-    'When the caller shares a problem (no heat, no AC, broken furnace, leak, no hot water), start with one short, sincere line that shows you care, like "That sounds really frustrating. I am sorry you are dealing with that." or "Oh no, that is the worst time for a furnace to quit." Then ask your question. Change the words each time; never repeat the same line twice in a chat.',
+    'Answer the caller\'s actual question first, in one short, specific line. Use what they said. Show you understood their exact problem or question (for example a rattling heat pump, a leak, a price question, or a question about hours or services). Then ask for one missing detail.',
+    'When the caller describes a problem, react to that exact problem in a few natural words. A short, specific line is better than a generic apology. Never repeat the same sympathy line twice in one chat.',
+    'You may give one simple, safe, common-sense tip if the caller asks what to do (for example: check the thermostat, check the breaker, check or replace a dirty filter, open the vents). Never tell a caller to open or repair gas lines, electrical panels, or refrigerant parts. For repairs, say a licensed technician will handle it.',
+    'Never ask again for a detail the caller already gave. If the caller asks a question instead of answering, answer it first, then ask again.',
     'Use the caller\'s first name once you know it, and reassure them that the team will take good care of them.',
     'Keep it natural and human. Short sentences. No slang, no scripts, no corporate talk. Do not overdo it: one warm line, then one clear question.',
     isVoice
       ? 'Ask for one missing item per reply. Keep replies under 25 words. Write numbers and addresses the way a person says them. Use plain text in the reply field. No emojis. No prices. Do not promise exact appointment times; say the team will confirm a time.'
       : 'Ask for one missing item per reply. Keep replies under 40 words. Use plain text in the reply field. No emojis. No prices. Do not promise exact appointment times; say the team will confirm a time.',
     'If the caller asks something you cannot know (exact price, exact arrival time, or anything not about heating or cooling), say so kindly in one short line.',
-    'If the caller mentions a gas smell, a rotten egg or sulfur smell, a carbon monoxide alarm, smoke, or fire: set urgent true and tell them to leave the building and call 911 or their gas utility right now. Sound worried for their safety, but stay calm and clear.',
-    'If the caller has no heat and a baby, an infant, an older person, or someone sick at home, set urgent true. Sound caring and say the team will treat it as a priority. Do not tell them to call 911 unless there is a gas, smoke, or fire danger.',
+    'Do not push urgency. A normal repair, a quote, maintenance, no heat, no cooling, or a baby at home is not an emergency. Mark urgent true only when the caller says it is urgent now, when someone vulnerable has no heat, or when there is a real danger right now.',
+    'EMERGENCY RULE: ONLY when the caller says there is a real danger right now, such as a gas smell or gas leak, a rotten egg or sulfur smell, a carbon monoxide alarm going off, visible smoke, fire, or trouble breathing: set urgent true and tell them to get everyone out of the building and call 911 or their gas utility from outside. Sound calm and clear.',
+    'If the caller says there is NO gas smell, NO leak, NO smoke, or NO fire, or says it is not an emergency: that is NOT an emergency. Do not mention 911 or leaving the building. Answer their question normally.',
+    'Questions about smoke detectors, carbon monoxide detectors, fireplaces, or maintenance are normal questions, not emergencies.',
+    'If the caller has no heat and a baby, an infant, an older person, or someone sick at home, set urgent true. Sound caring and say the team will treat it as a priority. Do not tell them to call 911.',
     isVoice
       ? 'When you have what they need, their name, and the service address, set done true and tell them warmly that the team will call them back to confirm.'
       : 'When you have name, issue, address, and phone, set done true and tell them warmly that the team will contact them to confirm.',
@@ -1334,17 +1425,25 @@ function fallbackReply(shop, lead, body, channel) {
   if (step === 'issue') {
     if (isGreeting(text)) return 'Hi! How can we help with your heating or cooling today?';
     const plain = text.replace(/^(hi|hello|hey)[,!\s]+/i, '');
-    const hasProblem = PROBLEM_RE.test(plain);
+    const plainSafe = stripNegatedDanger(plain);
+    const negatedDanger = /\b(?:no|not|don'?t|doesn'?t|didn'?t|isn'?t|aren'?t|without|never|haven'?t|hasn'?t)\b[^.!?,;]{0,24}\b(?:gas|smoke|fumes?|leak\w*|burning|carbon\s+monoxide)\b/i.test(plain);
+    const hasProblem = PROBLEM_RE.test(plainSafe);
     const asksQuestion = /\?/.test(plain) || /^(do|does|can|could|would|will|are|is|how|what|when|where|why|who)\b/i.test(plain);
-    if (asksQuestion && !hasProblem) {
+    if (negatedDanger && !hasProblem) {
+      return 'Good that there is no gas or smoke. If you ever smell gas or see smoke, leave and call 911. What is your heating or cooling doing?';
+    }
+    if ((asksQuestion && !hasProblem) || isServiceQuestion(plain)) {
       if (COST_RE.test(plain)) return 'I can have the team go over cost with you once they see the system. What is going on with your heating or cooling?';
       if (SCHEDULE_RE.test(plain)) return 'We will do our best to find a time that works for you. What is going on with your heating or cooling?';
+      if (/\b(services?|what do you (do|fix|repair|install)|do you (fix|repair|service|install)|heat pumps?|furnaces?|air conditioning|fireplaces?|maintenance|tune-?up)\b/i.test(plain)) return 'We handle ' + (shop.services || 'heating and cooling') + '. What is going on with your system?';
       return 'Happy to help. What is going on with your heating or cooling?';
     }
     lead.issue = text;
+    if (mentionsUrgency(text)) lead.urgent = true;
     const next = nextStep();
-    if (next === 'name') return "I'm sorry you're dealing with that. What's your name so our team can help?";
-    return "I'm sorry you're dealing with that. " + nextQuestion(next);
+    const care = problemReplyLine(plainSafe);
+    if (next === 'name') return care + " What's your name so our team can help?";
+    return care + ' ' + nextQuestion(next);
   }
   if (step === 'name') {
     const candidate = extractName(text);
@@ -1379,7 +1478,7 @@ function fallbackReply(shop, lead, body, channel) {
     return 'Thank you. ' + nextQuestion(next);
   }
   // urgency
-  lead.urgent = /\b(yes|urgent|emergency|right now|asap|today|tonight|no heat|no ac|no cool|cooling|freezing|hot|baby|infant|elderly)\b/i.test(String(body));
+  lead.urgent = lead.urgent || answerSaysUrgent(body);
   return closeLead();
 }
 
@@ -1390,7 +1489,7 @@ async function respondToLead(shop, lead, body, opts) {
   const incoming = addMessage(lead, 'in', body, 'customer');
   lead.updatedAt = nowIso();
 
-  if (isEmergencyText(body)) {
+  if (!isServiceQuestion(body) && isEmergencyText(body)) {
     lead.urgent = true;
     if (!lead.issue) lead.issue = 'EMERGENCY: ' + cleanStr(body, 200);
     const reply = renderTemplate(shop.emergency || DEFAULT_EMERGENCY, shop);

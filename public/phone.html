@@ -86,6 +86,12 @@
     }
     .ph-name { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .ph-status { font-size: 12px; opacity: 0.88; }
+    .ph-voicehint {
+      display: flex; align-items: center; gap: 8px; padding: 8px 14px;
+      background: #ecfdf5; border-bottom: 1px solid #bbf7d0; color: #166534; font-size: 12.5px;
+    }
+    .ph-voicehint .dot { width: 8px; height: 8px; border-radius: 50%; background: #16a34a; flex: none; animation: ph-blink 1.2s ease-in-out infinite; }
+    @keyframes ph-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
     .ph-thread {
       height: 330px; overflow-y: auto; background: #f8fafc; padding: 14px;
       display: flex; flex-direction: column; gap: 8px;
@@ -99,18 +105,47 @@
     .ph-bubble.sys { align-self: center; background: #e2e8f0; color: #475569; font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 999px; max-width: 100%; text-align: center; }
     .ph-bubble.typing { letter-spacing: 2px; color: var(--muted); }
     .ph-bubble.err { align-self: flex-start; background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+    .ph-play {
+      display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; border: 1px solid #cbd5e1;
+      background: #f1f5f9; color: var(--brand); border-radius: 999px; padding: 3px 10px;
+      font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    }
+    .ph-play:hover { background: #e2e8f0; }
+    .ph-play.playing { background: var(--brand); border-color: var(--brand); color: #fff; }
+    .ph-callcard {
+      background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 16px 14px 14px;
+      display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px;
+    }
+    .ph-ring {
+      width: 48px; height: 48px; border-radius: 50%; background: #dcfce7; color: #15803d;
+      display: flex; align-items: center; justify-content: center; font-size: 22px;
+      animation: ph-pulse 1.3s ease-in-out infinite;
+    }
+    @keyframes ph-pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(21, 128, 61, 0.35); }
+      50% { box-shadow: 0 0 0 10px rgba(21, 128, 61, 0); }
+    }
+    .ph-callcard .who { font-weight: 700; font-size: 15px; }
+    .ph-callcard .sub { color: var(--muted); font-size: 12.5px; max-width: 270px; line-height: 1.45; }
+    .ph-startbtn {
+      margin-top: 6px; border: 0; border-radius: 999px; padding: 10px 18px;
+      background: var(--brand); color: #fff; font: inherit; font-weight: 700; font-size: 14px; cursor: pointer;
+    }
+    .ph-startbtn:hover { background: var(--brand-dark); }
     .ph-quick { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px 0; background: #fff; }
     .ph-quick button {
       border: 1px solid var(--line); background: #f8fafc; border-radius: 999px; padding: 5px 10px;
       font: inherit; font-size: 12px; color: #334155; cursor: pointer;
     }
     .ph-quick button:hover { background: #eef2f7; }
+    .ph-quick button:disabled { opacity: 0.45; cursor: default; }
     .ph-form { display: flex; gap: 8px; padding: 10px 12px 12px; background: #fff; }
     .ph-form input {
       flex: 1; min-width: 0; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 12px;
       font: inherit; font-size: 14px; color: var(--ink); background: #fff; outline: none;
     }
     .ph-form input:focus { border-color: var(--brand); }
+    .ph-form input:disabled { background: #f1f5f9; color: var(--muted); }
     .ph-form button {
       border: 0; border-radius: 10px; padding: 0 16px; background: var(--brand); color: #fff;
       font: inherit; font-weight: 600; font-size: 14px; cursor: pointer;
@@ -143,10 +178,10 @@
       <p>When nobody answers the shop phone, the caller gets a text in under a minute. Or the AI answers the call, takes the problem, name, and address, and sends the lead to the shop.</p>
       <div class="ph-points">
         <div><strong>1. Text back fast</strong><span>The caller gets a friendly text and can reply right away.</span></div>
-        <div><strong>2. AI answers by voice</strong><span>It talks to the caller, answers questions, and takes the details.</span></div>
+        <div><strong>2. AI answers by voice</strong><span>It talks to the caller, answers questions, and takes the details. Hear it here: press Play voice demo.</span></div>
         <div><strong>3. Lead in your hand</strong><span>You get a text alert and the full conversation in the dashboard.</span></div>
       </div>
-      <p class="ph-note">This is a text preview of the phone service. On a real call the assistant speaks each reply and listens to the caller. The website chat bot is an add-on.</p>
+      <p class="ph-note">Missed-call text back is a typed preview. AI voice pickup plays the assistant's voice in your browser (turn your sound on). On a real call, the assistant speaks every reply and listens to the caller. The website chat bot is an add-on.</p>
     </section>
 
     <section class="ph-phone">
@@ -162,6 +197,7 @@
             <div class="ph-status" id="phStatus">Text messages</div>
           </div>
         </div>
+        <div class="ph-voicehint" id="phVoiceHint" hidden><span class="dot"></span><span>Sound on. Each reply plays out loud in the AI voice. Press ▶ Play to hear it again.</span></div>
         <div class="ph-thread" id="phThread" aria-live="polite"></div>
         <div class="ph-quick" id="phQuick"></div>
         <form class="ph-form" id="phForm" autocomplete="off">
@@ -169,7 +205,7 @@
           <button type="submit" id="phSend">Send</button>
         </form>
       </div>
-      <p class="ph-foot">Demo only. Messages go to the demo shop.</p>
+      <p class="ph-foot">Demo only. Messages go to the demo shop. Turn up your sound in AI voice pickup.</p>
     </section>
   </main>
 
@@ -182,22 +218,121 @@
       var mode = 'sms';
       var sid = '';
       var busy = false;
+      var voiceStarted = false;
+      var callDone = false;
+      var ringTimer = null;
+      var speakBtn = null;
+      var tts = ('speechSynthesis' in window) ? window.speechSynthesis : null;
+      var voices = [];
+      var voiceWarned = false;
       var QUICK = {
         sms: ['My furnace stopped working', 'I smell gas', 'Mike', '123 Main St', "Yes, it's urgent"],
         voice: ['My furnace stopped working', 'I smell gas', 'Mike', '123 Main St']
       };
 
+      function loadVoices() {
+        if (!tts) return;
+        try { voices = tts.getVoices() || []; } catch (e) { voices = []; }
+      }
+      if (tts) {
+        loadVoices();
+        try { tts.addEventListener('voiceschanged', loadVoices); } catch (e) { tts.onvoiceschanged = loadVoices; }
+      }
+
+      function pickVoice() {
+        if (!voices.length) loadVoices();
+        var en = voices.filter(function (v) { return /^en([-_]|$)/i.test(v.lang || ''); });
+        var prefs = ['Samantha', 'Google US English', 'Microsoft Aria', 'Aria', 'Jenny', 'Google UK English Female', 'Karen', 'Moira', 'Zira', 'Female'];
+        for (var i = 0; i < prefs.length; i++) {
+          for (var j = 0; j < en.length; j++) {
+            if (String(en[j].name || '').toLowerCase().indexOf(prefs[i].toLowerCase()) !== -1) return en[j];
+          }
+        }
+        for (var k = 0; k < en.length; k++) if (/en[-_](CA|US)/i.test(en[k].lang || '')) return en[k];
+        return en[0] || voices[0] || null;
+      }
+
       function newSid() {
         return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
       }
+
+      function scrollThread() { $('phThread').scrollTop = $('phThread').scrollHeight; }
 
       function add(role, text) {
         var d = document.createElement('div');
         d.className = 'ph-bubble ' + role;
         d.textContent = text;
         $('phThread').appendChild(d);
-        $('phThread').scrollTop = $('phThread').scrollHeight;
+        scrollThread();
         return d;
+      }
+
+      function addBot(text, shouldSpeak) {
+        var d = add('bot', text);
+        var play = null;
+        if (mode === 'voice' && tts) {
+          play = document.createElement('button');
+          play.type = 'button';
+          play.className = 'ph-play';
+          play.textContent = '▶ Play';
+          play.title = 'Play this reply out loud';
+          play.setAttribute('aria-label', 'Play this reply out loud');
+          play.addEventListener('click', function (e) { e.stopPropagation(); speak(text, play); });
+          d.appendChild(play);
+          scrollThread();
+        }
+        if (mode === 'voice' && shouldSpeak) {
+          if (tts) speak(text, play);
+          else if (!voiceWarned) {
+            voiceWarned = true;
+            add('sys', 'This browser cannot play audio. Read the replies below.');
+          }
+        }
+        return d;
+      }
+
+      function stopSpeak() {
+        if (tts) { try { tts.cancel(); } catch (e) {} }
+        if (speakBtn) { speakBtn.classList.remove('playing'); speakBtn.textContent = '▶ Play'; speakBtn = null; }
+      }
+
+      function callStatus() {
+        if (mode !== 'voice') return;
+        $('phStatus').textContent = callDone ? 'Call ended · lead saved' : (voiceStarted ? 'On call · the AI listens on a real call' : 'Missed call · the AI answers');
+      }
+
+      function speak(text, btn) {
+        if (!tts || mode !== 'voice') return;
+        try { tts.cancel(); } catch (e) {}
+        if (speakBtn && speakBtn !== btn) { speakBtn.classList.remove('playing'); speakBtn.textContent = '▶ Play'; }
+        speakBtn = btn || null;
+        if (speakBtn) { speakBtn.classList.add('playing'); speakBtn.textContent = 'Speaking…'; }
+        var u = new SpeechSynthesisUtterance(String(text));
+        var v = pickVoice();
+        if (v) u.voice = v;
+        u.lang = (v && v.lang) || 'en-US';
+        u.rate = 1;
+        u.pitch = 1;
+        u.volume = 1;
+        u.onstart = function () { if (mode === 'voice') $('phStatus').textContent = 'AI answered · speaking…'; };
+        u.onend = function () {
+          if (speakBtn !== btn) return;
+          if (speakBtn) { speakBtn.classList.remove('playing'); speakBtn.textContent = '▶ Play'; }
+          speakBtn = null;
+          callStatus();
+        };
+        u.onerror = function () {
+          if (speakBtn !== btn) return;
+          if (speakBtn) { speakBtn.classList.remove('playing'); speakBtn.textContent = '▶ Play'; }
+          speakBtn = null;
+          callStatus();
+        };
+        if (mode === 'voice') $('phStatus').textContent = 'AI answered · speaking…';
+        try { tts.speak(u); } catch (e) {}
+      }
+
+      function voiceInputOn() {
+        return mode === 'sms' || (voiceStarted && !callDone);
       }
 
       function renderQuick() {
@@ -207,6 +342,7 @@
           var b = document.createElement('button');
           b.type = 'button';
           b.textContent = text;
+          b.disabled = !voiceInputOn();
           b.addEventListener('click', function () { send(text); });
           $('phQuick').appendChild(b);
         });
@@ -224,28 +360,84 @@
           .catch(function () { cfg = null; });
       }
 
+      function showStartCard() {
+        var card = document.createElement('div');
+        card.className = 'ph-callcard';
+        card.id = 'phStartCard';
+        var ring = document.createElement('div');
+        ring.className = 'ph-ring';
+        ring.textContent = '📞';
+        var who = document.createElement('div');
+        who.className = 'who';
+        who.textContent = 'Missed call from (250) 555-0134';
+        var sub = document.createElement('div');
+        sub.className = 'sub';
+        sub.textContent = 'Press play to hear the assistant answer this missed call. Then type what the caller says, or tap a quick reply.';
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ph-startbtn';
+        btn.id = 'phStartCall';
+        btn.textContent = '▶ Play voice demo';
+        btn.addEventListener('click', startVoiceCall);
+        card.appendChild(ring);
+        card.appendChild(who);
+        card.appendChild(sub);
+        card.appendChild(btn);
+        $('phThread').appendChild(card);
+        scrollThread();
+      }
+
       function reset() {
         sid = newSid();
         busy = false;
+        voiceStarted = false;
+        callDone = false;
+        if (ringTimer) { clearTimeout(ringTimer); ringTimer = null; }
+        stopSpeak();
         $('phSend').disabled = false;
+        $('phInput').disabled = false;
+        $('phInput').value = '';
         $('phThread').innerHTML = '';
+        $('phVoiceHint').hidden = mode !== 'voice';
+        $('phStatus').textContent = mode === 'sms' ? 'Text messages · missed call' : 'Missed call · the AI answers';
+        $('phInput').placeholder = mode === 'sms' ? "Type the caller's reply…" : 'Type what the caller says…';
         renderQuick();
-        var isSms = mode === 'sms';
-        $('phStatus').textContent = isSms ? 'Text messages · missed call' : 'Incoming call · AI picks up';
-        $('phInput').placeholder = isSms ? "Type the caller's reply…" : 'Type what the caller says…';
         if (!cfg) return;
-        if (isSms) {
+        if (mode === 'sms') {
           add('sys', 'Missed call · the caller gets a text');
           add('bot', cfg.textBack);
         } else {
-          add('sys', 'Missed call · the assistant answers');
-          add('bot', cfg.voiceGreeting);
+          add('sys', 'Incoming call · (250) 555-0134');
+          showStartCard();
+          $('phInput').disabled = true;
+          $('phSend').disabled = true;
         }
+      }
+
+      function startVoiceCall() {
+        if (mode !== 'voice' || voiceStarted) return;
+        voiceStarted = true;
+        var card = $('phStartCard');
+        if (card) card.remove();
+        $('phStatus').textContent = 'Ringing…';
+        add('sys', 'Ringing…');
+        ringTimer = setTimeout(function () {
+          ringTimer = null;
+          if (mode !== 'voice' || !cfg) return;
+          add('sys', 'The AI answers the call');
+          $('phInput').disabled = false;
+          $('phSend').disabled = false;
+          renderQuick();
+          $('phStatus').textContent = 'On call · the AI listens on a real call';
+          addBot(cfg.voiceGreeting, true);
+          if (!tts) callStatus();
+          try { $('phInput').focus(); } catch (e) {}
+        }, 700);
       }
 
       function send(text) {
         var msg = String(text || '').trim();
-        if (!msg || busy) return;
+        if (!msg || busy || !voiceInputOn()) return;
         if (!cfg) {
           loadConfig().then(function () { if (cfg) reset(); });
           return;
@@ -266,12 +458,24 @@
           .then(function (res) {
             typing.remove();
             if (res.ok && res.data && res.data.reply) {
-              add('bot', res.data.reply);
-              if (res.data.emergency) {
-                add('sys', 'Emergency reply · lead marked urgent · the shop got a text alert');
-              } else if (res.data.done) {
-                add('sys', mode === 'sms' ? 'Lead saved · the shop got a text alert' : 'Call ended · lead saved · the shop got a text alert');
-                $('phStatus').textContent = mode === 'sms' ? 'Lead saved' : 'Call ended · lead saved';
+              if (mode === 'voice') {
+                if (res.data.done) callDone = true;
+                addBot(res.data.reply, true);
+                if (res.data.emergency) {
+                  add('sys', 'Emergency reply · lead marked urgent · the shop got a text alert');
+                } else if (res.data.done) {
+                  add('sys', 'Call ended · lead saved · the shop got a text alert');
+                  if (!tts) callStatus();
+                  renderQuick();
+                }
+              } else {
+                add('bot', res.data.reply);
+                if (res.data.emergency) {
+                  add('sys', 'Emergency reply · lead marked urgent · the shop got a text alert');
+                } else if (res.data.done) {
+                  add('sys', 'Lead saved · the shop got a text alert');
+                  $('phStatus').textContent = 'Lead saved';
+                }
               }
             } else {
               add('err', (res.data && res.data.error) || 'Something went wrong. Please try again.');
@@ -283,8 +487,9 @@
           })
           .then(function () {
             busy = false;
-            $('phSend').disabled = false;
-            try { $('phInput').focus(); } catch (e) {}
+            $('phSend').disabled = !voiceInputOn();
+            $('phInput').disabled = !voiceInputOn();
+            if (voiceInputOn()) { try { $('phInput').focus(); } catch (e) {} }
           });
       }
 

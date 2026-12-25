@@ -23,7 +23,7 @@ The app reads `.env` from its own folder on start. You can also set the same var
 Open `http://localhost:3000`.
 
 - **Leads tab:** every lead and conversation.
-- **Live demo tab:** the phone service demo (missed-call text back and AI voice pickup) and the website chat add-on demo. Use it on sales calls. The public phone demo is also at `/phone`.
+- **Live demo tab:** the phone service demo (missed-call text back and AI voice pickup) and the website chat add-on demo. Use it on sales calls. In **AI voice pickup**, click **▶ Play voice demo** with the sound on: the assistant answers out loud in the browser, and each reply has a **▶ Play** button. The public phone demo is also at `/phone`.
 - **Sales leads tab:** the 39 HVAC shops from `prospects.csv` (plus any you add), ranked by fit score with the best fit on top. Each lead shows the contact name, phone, email, city, website, and fit notes. Click a lead to see and edit its details, copy a call script made for that lead, and use a ready outreach email plus follow-up emails.
 - **Shops tab:** add each HVAC company with its full profile: owner name, email, address, notes, phone numbers, hours, services, add-ons, setup fee, monthly fee, and billing start date. Tick the add-ons this shop gets. Each shop also has **Use existing number**: a guided way to keep the number customers already call (forward missed calls, forward all calls, or move the number to LeadCatcher).
 - **Billing tab:** the recurring bill overview: monthly recurring total, setup fees due, each shop's bill (plan fee plus its add-ons), next bill date, overdue status, and payment history. Click **Record payment** to log a payment and move the next bill date one month forward. The add-ons you sell are created here and assigned to shops one by one.
@@ -134,7 +134,7 @@ Limits:
 - Keep `TWILIO_VALIDATE` at its default (on) in production. The app checks Twilio's request signature.
 - Creating a number costs money. The app blocks a second purchase for a shop and blocks double clicks.
 
-Emergency rule: if a call or message mentions a gas smell, rotten egg or sulfur smell, carbon monoxide alarm, smoke, or fire, the assistant tells the person to leave and call 911 or the gas utility, flags the lead URGENT, and alerts the owner right away. This rule works with or without an AI key. If the caller has no heat and a baby, an infant, an older person, or someone sick at home, the lead is marked urgent, but the assistant does not tell them to call 911.
+Emergency rule: the assistant sends the 911 reply only for a real danger now: a gas leak or gas smell, a rotten egg or sulfur smell, a carbon monoxide alarm going off, visible smoke, fire, or trouble breathing. It tells the person to leave and call 911 or the gas utility, flags the lead URGENT, and alerts the owner right away. This rule works with or without an AI key. A negated phrase ("no gas smell", "I don't smell gas", "the furnace won't fire") or a question about the shop ("Do you fix gas leaks?") is not an emergency. If the caller has no heat and a baby, an infant, an older person, or someone sick at home, the lead is marked urgent, but the assistant does not tell them to call 911. The AI assistant answers the caller's question first, reacts to the exact problem, gives simple safe tips, and asks only for details the lead still needs.
 
 ## Website chat add-on
 
@@ -168,7 +168,7 @@ Render (or any Node.js host):
 ## Limits
 
 - The built-in JSON storage fits a small number of shops. Upstash Redis free plan holds 250 MB, which is far more than a small lead list needs.
-- The public phone demo (`/phone`) uses the demo shop only and is rate limited. It saves demo leads in the dashboard.
+- The public phone demo (`/phone`) uses the demo shop only and is rate limited. It saves demo leads in the dashboard. In AI voice pickup, the assistant's voice is played by the browser (speechSynthesis) on the demo device; real calls use Twilio's voice, and the caller's spoken words are typed in the demo.
 - The website widget asks for a phone number during the chat. It has basic spam rate limiting.
 - The AI can make mistakes. Check the conversation in the dashboard before you rely on the details.
 - Free OpenRouter models have daily limits (50 requests a day) and can be slow. Each call turn, text turn, and chat turn is one request.
