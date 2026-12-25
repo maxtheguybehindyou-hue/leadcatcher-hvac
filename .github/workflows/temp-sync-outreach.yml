@@ -1,0 +1,41 @@
+name: Temp sync outreach v2
+on:
+  push:
+    branches: [temp-outreach-v2]
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: temp-outreach-v2
+          fetch-depth: 0
+      - name: Fetch, verify, and copy files
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 6 --retry-delay 10 -m 90 https://dpaste.com/DN74MUZYD.txt -o /tmp/app.js
+          sleep 5
+          curl -fsSL --retry 6 --retry-delay 10 -m 90 https://dpaste.com/7SWYJY23W.txt -o /tmp/index.html
+          sleep 5
+          curl -fsSL --retry 6 --retry-delay 10 -m 90 https://dpaste.com/426QD67WJ.txt -o /tmp/styles.css
+          sleep 5
+          curl -fsSL --retry 6 --retry-delay 10 -m 90 https://dpaste.com/99QJ28RR4.txt -o /tmp/readme.md
+          echo "4a46945a3aa6e1ad7bb2c0c2b292b42c859e60ee2f105ef74d727f05293b7396  /tmp/app.js" | sha256sum -c -
+          echo "d8c6fdc518818346293a6868d8a43e1239874dc608b9d953705aac6da5ff05a4  /tmp/index.html" | sha256sum -c -
+          echo "76846ba0c608b54f132790689db47091ac93507d8c6b1af3a7424f8b2074b83b  /tmp/styles.css" | sha256sum -c -
+          echo "305eb0a8a756939fada2e7bd19ef3060ce8f472a0002136d30ade8835072c6db  /tmp/readme.md" | sha256sum -c -
+          cp /tmp/app.js public/app.js
+          cp /tmp/index.html public/index.html
+          cp /tmp/styles.css public/styles.css
+          cp /tmp/readme.md README.md
+          git status --short
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q .github/workflows/temp-sync-outreach.yml
+          git add public/app.js public/index.html public/styles.css README.md
+          git commit -m "Sales outreach: shorter email copy and follow-up drafts"
+          git push origin HEAD:temp-outreach-v2
