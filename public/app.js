@@ -1026,6 +1026,12 @@
     lines.push('Do not want more emails? Reply "stop" and I will not email you again.');
   }
 
+  // Short line that asks the reader to text the phone number in the sign-off.
+  function textMeLine() {
+    var phone = salesSignoff.phone.trim();
+    return phone ? 'Any questions? Text me at ' + phone + '.' : '';
+  }
+
   function withDot(s) {
     s = String(s || '').trim();
     return s && !/[.!?]$/.test(s) ? s + '.' : s;
@@ -1050,6 +1056,8 @@
       lines.push('');
       lines.push('Want a spot? Reply "yes" and I will set it up.');
     }
+    var textLine = textMeLine();
+    if (textLine) { lines.push(''); lines.push(textLine); }
     lines.push('');
     appendSignoff(lines);
     return {
@@ -1072,6 +1080,8 @@
     lines.push('When a call goes to voicemail, most people do not leave a message. They call the next shop. I help HVAC shops catch those customers with LeadCatcher. I give your shop a LeadCatcher number for customers to call. It rings your phone first. If you miss the call, the caller gets a text in under a minute. The AI can also answer the call and send you the problem, name, and address. You install nothing. Any phone works, even an iPhone.');
     lines.push('');
     lines.push('Want one of the first three spots? Reply "yes" and I will set it up.' + (origin ? ' Or try the 2-minute demo: ' + origin + '/phone' : ''));
+    var textLine = textMeLine();
+    if (textLine) { lines.push(''); lines.push(textLine); }
     lines.push('');
     lines.push('$199 setup for the first three shops (normal $400), then $249 a month. 14-day refund if you do not like it.');
     lines.push('');

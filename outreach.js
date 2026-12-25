@@ -90,6 +90,7 @@ function buildFollowUp(p, step, cfg) {
     lines.push('');
     lines.push('Want a spot? Reply "yes" and I will set it up.');
   }
+  if (cfg.phone) { lines.push(''); lines.push('Any questions? Text me at ' + cfg.phone + '.'); }
   lines.push('');
   lines.push(cfg.name || 'Max Bouchard');
   const bits = [cfg.email, cfg.phone].filter(Boolean);
