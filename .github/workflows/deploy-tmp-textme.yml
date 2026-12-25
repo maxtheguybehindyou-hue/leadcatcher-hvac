@@ -1,0 +1,26 @@
+name: Temp apply text-me line patch
+on:
+  push:
+    branches: [deploy-textme-1225]
+permissions:
+  contents: write
+jobs:
+  apply:
+    if: github.event.head_commit.message == 'Temp deploy workflow for text-me line'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: deploy-textme-1225
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 60 -o /tmp/patch.diff https://dpaste.com/5R298G9BF.txt
+          echo "63a073f12ea03605c1c69e7bbcebaba7cc25da05225eb6fea48ac21f797661d4  /tmp/patch.diff" | sha256sum -c -
+          git config user.name "LeadCatcher Deploy"
+          git config user.email "leadcatcher-deploy@users.noreply.github.com"
+          git apply --whitespace=nowarn /tmp/patch.diff
+          git rm -q .github/workflows/deploy-tmp-textme.yml
+          git add -A
+          git commit -m "Emails: add Text me at 250-207-5571 line for questions"
+          git push origin HEAD:deploy-textme-1225
