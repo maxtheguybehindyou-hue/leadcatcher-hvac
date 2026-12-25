@@ -1013,29 +1013,10 @@
     return 'Before you send: open "Your sign-off for scripts and emails" above and add ' + missing.join(', ') + '. Canadian anti-spam law needs these in the email.';
   }
 
-  function outreachEmailFor(p) {
-    var origin = (typeof location !== 'undefined' && /^https?:/.test(location.protocol)) ? location.origin : '';
-    var first = firstContactName(p);
-    var fit = String(p.fitNote || '').trim();
-    if (fit && !/[.!?]$/.test(fit)) fit += '.';
+  function appendSignoff(lines) {
     var phone = salesSignoff.phone.trim();
     var mail = salesSignoff.email.trim();
     var addr = salesSignoff.address.trim();
-    var lines = [];
-    lines.push('Hi ' + (first || 'there') + ',');
-    lines.push('');
-    lines.push('I came across ' + p.company + (p.city ? ' in ' + p.city : '') + '.' + (fit ? ' I saw on your website: ' + fit : ''));
-    lines.push('');
-    lines.push('I run LeadCatcher, a missed-call service for HVAC shops. I give your shop a LeadCatcher number for customers to call. The call rings your phone first. If you do not answer, the caller gets a text in under a minute. The AI can also answer the call, take the problem, name, and address, and send the lead to your phone. You install nothing. Any phone works, even an iPhone.');
-    lines.push('');
-    if (origin) {
-      lines.push('Try the 2-minute demo here: ' + origin + '/phone');
-      lines.push('');
-    }
-    lines.push('Setup is $199 for the first three shops (normal $400), then $249 a month. Try it for 14 days. If you do not like it, I refund the setup fee.');
-    lines.push('');
-    lines.push('Want one of the first three spots? Reply to this email' + (phone ? ' or call me at ' + phone : '') + '.');
-    lines.push('');
     lines.push(salesName.trim() || '[your name]');
     var bits = [];
     if (mail) bits.push(mail);
@@ -1043,6 +1024,58 @@
     if (bits.length) lines.push(bits.join(' \u00b7 '));
     lines.push(addr || '[your mailing address]');
     lines.push('Do not want more emails? Reply "stop" and I will not email you again.');
+  }
+
+  function withDot(s) {
+    s = String(s || '').trim();
+    return s && !/[.!?]$/.test(s) ? s + '.' : s;
+  }
+
+  function followUpEmailFor(p, step) {
+    var origin = (typeof location !== 'undefined' && /^https?:/.test(location.protocol)) ? location.origin : '';
+    var first = firstContactName(p);
+    var lines = [];
+    lines.push('Hi ' + (first || 'there') + ',');
+    lines.push('');
+    if (step === 1) {
+      lines.push('Just checking in on my note about missed calls at ' + withDot(p.company));
+      lines.push('');
+      lines.push('Most HVAC shops lose jobs to voicemail. The caller does not leave a message. They just call the next shop. LeadCatcher sends them a text in under a minute, so the job stays with ' + withDot(p.company));
+      lines.push('');
+      lines.push('Want one of the first three spots? Reply "yes" and I will set it up.' + (origin ? ' Or try the 2-minute demo: ' + origin + '/phone' : ''));
+    } else {
+      lines.push('Last note from me about missed calls at ' + withDot(p.company));
+      lines.push('');
+      lines.push('The first three shops get setup for $199 (normal $400), then $249 a month. Try it for 14 days. If you do not like it, I refund the setup fee.');
+      lines.push('');
+      lines.push('Want a spot? Reply "yes" and I will set it up.');
+    }
+    lines.push('');
+    appendSignoff(lines);
+    return {
+      to: String(p.email || '').trim(),
+      subject: 'Re: Missed calls at ' + p.company,
+      body: lines.join('\n'),
+    };
+  }
+
+  function outreachEmailFor(p) {
+    var origin = (typeof location !== 'undefined' && /^https?:/.test(location.protocol)) ? location.origin : '';
+    var first = firstContactName(p);
+    var fit = String(p.fitNote || '').trim();
+    if (fit && !/[.!?]$/.test(fit)) fit += '.';
+    var lines = [];
+    lines.push('Hi ' + (first || 'there') + ',');
+    lines.push('');
+    lines.push('I came across ' + p.company + (p.city ? ' in ' + p.city : '') + '.' + (fit ? ' I saw on your website: ' + fit : ''));
+    lines.push('');
+    lines.push('When a call goes to voicemail, most people do not leave a message. They call the next shop. I help HVAC shops catch those customers with LeadCatcher. I give your shop a LeadCatcher number for customers to call. It rings your phone first. If you miss the call, the caller gets a text in under a minute. The AI can also answer the call and send you the problem, name, and address. You install nothing. Any phone works, even an iPhone.');
+    lines.push('');
+    lines.push('Want one of the first three spots? Reply "yes" and I will set it up.' + (origin ? ' Or try the 2-minute demo: ' + origin + '/phone' : ''));
+    lines.push('');
+    lines.push('$199 setup for the first three shops (normal $400), then $249 a month. 14-day refund if you do not like it.');
+    lines.push('');
+    appendSignoff(lines);
     return {
       to: String(p.email || '').trim(),
       subject: 'Missed calls at ' + p.company,
@@ -1077,7 +1110,32 @@
       '<p class="outreach-warn" id="prEmailWarn"' + (warn ? '' : ' hidden') + '>' + esc(warn) + '</p>' +
       '<label class="outreach-field">Subject<input id="prEmailSubject" maxlength="160" value="' + esc(m.subject) + '"></label>' +
       '<label class="outreach-field">Message<textarea id="prEmailBody" rows="14">' + esc(m.body) + '</textarea></label>' +
-      '<p class="muted small">To: ' + esc(m.to) + '. Send it from your own email, then click <strong>Mark as emailed</strong>. If a lead says "stop", set Status to Do not call and do not email again.</p>';
+      '<p class="muted small">To: ' + esc(m.to) + '. Send it from your own email, then click <strong>Mark as emailed</strong>. If a lead says "stop", set Status to Do not call and do not email again.</p>' +
+      followUpHtml(p);
+  }
+
+  function followUpHtml(p) {
+    if (!p.emailedOn) return '';
+    var f1 = followUpEmailFor(p, 1);
+    var f2 = followUpEmailFor(p, 2);
+    return '<details class="followups" id="followUpBox">' +
+      '<summary><strong>Follow-up emails</strong> <span class="muted small">If there is no reply, send a short nudge, then a last note.</span></summary>' +
+      '<div class="script-head"><h4>Follow-up 1 (2-3 days later)</h4>' +
+        '<div class="outreach-actions">' +
+          '<button class="btn ghost small" type="button" id="prCopyFollow1">Copy follow-up 1</button>' +
+          '<a class="btn ghost small" id="prOpenFollow1" href="' + esc(mailtoFor(f1.to, f1.subject, f1.body)) + '">Open in email app</a>' +
+        '</div></div>' +
+      '<p class="muted small">Subject: ' + esc(f1.subject) + '</p>' +
+      '<textarea class="followup-body" id="prFollow1Body" rows="10" readonly>' + esc(f1.body) + '</textarea>' +
+      '<div class="script-head"><h4>Follow-up 2 (about a week later)</h4>' +
+        '<div class="outreach-actions">' +
+          '<button class="btn ghost small" type="button" id="prCopyFollow2">Copy follow-up 2</button>' +
+          '<a class="btn ghost small" id="prOpenFollow2" href="' + esc(mailtoFor(f2.to, f2.subject, f2.body)) + '">Open in email app</a>' +
+        '</div></div>' +
+      '<p class="muted small">Subject: ' + esc(f2.subject) + '</p>' +
+      '<textarea class="followup-body" id="prFollow2Body" rows="9" readonly>' + esc(f2.body) + '</textarea>' +
+      '<p class="muted small">No reply after follow-up 2? Set Status to No. If a lead replies "stop", set Status to Do not call and do not email again.</p>' +
+      '</details>';
   }
 
   function refreshOutreachDraft() {
@@ -1091,6 +1149,14 @@
     if (warn) { var txt = emailWarnText(); warn.textContent = txt; warn.hidden = !txt; }
     var a = $('prOpenEmail');
     if (a) a.setAttribute('href', mailtoFor(m.to, $('prEmailSubject').value, body.value));
+    if ($('followUpBox')) {
+      var f1 = followUpEmailFor(p, 1);
+      var f2 = followUpEmailFor(p, 2);
+      if ($('prFollow1Body')) $('prFollow1Body').value = f1.body;
+      if ($('prFollow2Body')) $('prFollow2Body').value = f2.body;
+      if ($('prOpenFollow1')) $('prOpenFollow1').setAttribute('href', mailtoFor(f1.to, f1.subject, f1.body));
+      if ($('prOpenFollow2')) $('prOpenFollow2').setAttribute('href', mailtoFor(f2.to, f2.subject, f2.body));
+    }
   }
 
   function currentProspect() {
@@ -1211,6 +1277,12 @@
       var subj = $('prEmailSubject') ? $('prEmailSubject').value.trim() : '';
       var msg = $('prEmailBody') ? $('prEmailBody').value : '';
       copyText('To: ' + (p.email || '') + '\nSubject: ' + subj + '\n\n' + msg).then(function () { toast('Email copied: paste it into your email app'); }).catch(function () { toast('Copy failed'); });
+      return;
+    }
+    if (e.target.closest('#prCopyFollow1') || e.target.closest('#prCopyFollow2')) {
+      var fstep = e.target.closest('#prCopyFollow1') ? 1 : 2;
+      var fmail = followUpEmailFor(p, fstep);
+      copyText('To: ' + (p.email || '') + '\nSubject: ' + fmail.subject + '\n\n' + fmail.body).then(function () { toast('Follow-up copied: paste it into your email app'); }).catch(function () { toast('Copy failed'); });
       return;
     }
     if (e.target.closest('#prMarkEmailed')) {
