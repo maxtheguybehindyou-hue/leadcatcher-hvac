@@ -49,7 +49,8 @@ Copy `.env.example` to `.env` for local runs, or set these on your host. The app
 | `AI_MODEL` | Model name. Default `gpt-4o-mini`. |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Free Upstash Redis REST credentials. Keeps lead data across Render free restarts. Optional locally. |
 | `STORE_KEY` | Key name in the remote store. Default `leadcatcher:db`. |
-| `GMAIL_USER` | Gmail address the automatic follow-ups send from. Default `bigspider235@gmail.com`. |
+| `GMAIL_USER` | Gmail address the automatic follow-ups send from, and where reply alerts go by default. Default `bigspider235@gmail.com`. |
+| `ALERT_EMAIL` | Optional. Address for the short "lead replied" alert email. Default `SALES_EMAIL` or `GMAIL_USER`. |
 | `GMAIL_APP_PASSWORD` | Gmail App Password (16 letters, no spaces) for the automatic follow-ups and the reply check. Turns on the automatic worker. |
 | `OUTREACH_CRON_KEY` | Long random secret for `/api/outreach/cron` (optional; only for a paid Render plan that can send SMTP, see Automatic follow-ups). Without it, the endpoint is off. |
 | `SALES_NAME`, `SALES_EMAIL`, `SALES_PHONE`, `SALES_ADDRESS` | Sign-off for automatic follow-ups. Defaults are the current sign-off. |
@@ -62,7 +63,8 @@ A GitHub Actions workflow runs the follow-up worker every hour. Render's free we
 
 - **What it sends:** the same two follow-ups as the **Follow-up emails** box in the **Sales leads** tab. It sends from `GMAIL_USER` (default `bigspider235@gmail.com`) with the sign-off from `SALES_NAME`, `SALES_EMAIL`, `SALES_PHONE`, and `SALES_ADDRESS`.
 - **When it sends:** only on weekdays between 8:00 and 17:00 Pacific time, when the lead is still **Emailed**, its **Follow up** date is today or earlier, and the Gmail inbox has no message from the lead's address since two days before **Emailed on**. The worker sends at most 12 emails in one run.
-- **After a send:** it adds a note to the lead. After follow-up 1 it sets **Follow up** to 7 days later. After follow-up 2 it clears **Follow up**. If it finds a message from the lead in the inbox, it sends nothing and clears **Follow up** with a note that asks you to read the reply.
+- **Reply alert (every hour):** each run, also on weekends and outside the send window, the worker checks the Gmail inbox for every lead that can still get an automatic follow-up (one inbox sign-in for all of them). When it finds a message from a lead, it sends nothing to the lead, stops the automatic follow-ups for that lead, adds a note, and sends a short alert email to `ALERT_EMAIL` (default `GMAIL_USER`, so your own Gmail inbox). The alert has the lead name, email, phone, and a Gmail link to read the reply. If the alert cannot be sent, the run reports an error.
+- **After a send:** it adds a note to the lead. After follow-up 1 it sets **Follow up** to 7 days later. After follow-up 2 it clears **Follow up**.
 - **How it starts:** `.github/workflows/outreach-cron.yml` runs `node outreach-cron.js` on the GitHub runner every hour. Add two GitHub repo secrets (repo **Settings** > **Secrets and variables** > **Actions**): `DASHBOARD_KEY` (same value as on Render) and `GMAIL_APP_PASSWORD` (the Gmail App Password). Then run the workflow once by hand (**Actions** > **LeadCatcher outreach worker** > **Run workflow**) to check it.
 - **Where to see the last run:** in `/api/state` under `config.outreach`, in the Upstash data under `outreach`, and in the workflow log on GitHub.
 - **Paid Render plan (optional):** on a paid Render instance, SMTP ports are open. Set `OUTREACH_CRON_KEY` on Render and call `POST /api/outreach/cron` with the header `x-cron-key: <OUTREACH_CRON_KEY>`; the app then sends without the GitHub job. `POST /api/outreach/cron?dry=1` (with the header) lists what would be sent and changes nothing.

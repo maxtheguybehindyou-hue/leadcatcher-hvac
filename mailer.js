@@ -6,9 +6,11 @@
  * Gmail App Password.
  *
  * - sendMail(): sends one plain-text email through smtp.gmail.com:465.
- * - hasReplyFrom(): asks imap.gmail.com:993 if the Gmail inbox has a message
- *   from an address since a date. The worker uses this to stop automatic
- *   follow-ups when a lead already replied.
+ * - findRepliesFrom(): asks imap.gmail.com:993 which addresses in a list
+ *   have a message in the Gmail inbox since a date. One sign-in for the list.
+ * - hasReplyFrom(): the same check for one address.
+ *   The worker uses these to stop automatic follow-ups when a lead replied
+ *   and to send a reply alert.
  */
 
 const tls = require('tls');
@@ -263,16 +265,27 @@ async function imapCommand(socket, reader, tag, text) {
   return lines;
 }
 
-// True when the Gmail inbox has at least one message from `from`, since
-// `since` (YYYY-MM-DD) when given.
-async function hasReplyFrom(opts) {
+const ADDR_RE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
+
+// Returns the addresses from `items` ([{ email, since }]) that have at least
+// one message in the Gmail inbox, since `since` (YYYY-MM-DD) when given.
+// Opens one IMAP connection and runs one search for each address.
+async function findRepliesFrom(opts) {
   const o = opts || {};
   const user = headerSafe(o.user);
   const pass = String(o.pass || '');
-  const from = headerSafe(o.from);
   if (!user || !pass) throw new Error('Gmail inbox check is not set up');
-  if (!/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(from)) return false;
-  const since = imapDate(o.since);
+  const found = [];
+  const seen = new Set();
+  const items = [];
+  for (const it of Array.isArray(o.items) ? o.items : []) {
+    const from = headerSafe(it && it.email);
+    const key = from.toLowerCase();
+    if (!ADDR_RE.test(from) || seen.has(key)) continue;
+    seen.add(key);
+    items.push({ from: from, since: imapDate(it.since) });
+  }
+  if (!items.length) return found;
   const socket = await connectTls(o.host || IMAP_HOST, o.port || IMAP_PORT, o.timeoutMs);
   const reader = imapReader(socket);
   let tagN = 0;
@@ -285,21 +298,27 @@ async function hasReplyFrom(opts) {
       throw new Error('Gmail inbox sign-in failed (check the App Password)');
     }
     await imapCommand(socket, reader, tag(), 'EXAMINE "INBOX"');
-    const t3 = tag();
-    const search = 'UID SEARCH ' + (since ? 'SINCE ' + since + ' ' : '') + 'FROM ' + imapQuote(from);
-    socket.write(t3 + ' ' + search + '\r\n');
-    const lines = await reader.until(t3);
-    const tagged = lines[lines.length - 1] || '';
-    if (!new RegExp('^' + t3 + ' OK\\b', 'i').test(tagged)) {
-      throw new Error('Gmail inbox search failed: ' + tagged.slice(0, 120));
+    for (const item of items) {
+      const t = tag();
+      const search = 'UID SEARCH ' + (item.since ? 'SINCE ' + item.since + ' ' : '') + 'FROM ' + imapQuote(item.from);
+      socket.write(t + ' ' + search + '\r\n');
+      const lines = await reader.until(t);
+      const tagged = lines[lines.length - 1] || '';
+      if (!new RegExp('^' + t + ' OK\\b', 'i').test(tagged)) {
+        throw new Error('Gmail inbox search failed: ' + tagged.slice(0, 120));
+      }
+      let hit = false;
+      for (const line of lines) {
+        const m = /^\* SEARCH\b(.*)$/i.exec(line);
+        if (!m) continue;
+        if (m[1].trim().split(/\s+/).some((tok) => /^\d+$/.test(tok))) {
+          hit = true;
+          break;
+        }
+      }
+      if (hit) found.push(item.from);
     }
-    for (const line of lines) {
-      const m = /^\* SEARCH\b(.*)$/i.exec(line);
-      if (!m) continue;
-      const ids = m[1].trim().split(/\s+/).filter((tok) => /^\d+$/.test(tok));
-      if (ids.length) return true;
-    }
-    return false;
+    return found;
   } finally {
     try {
       socket.write(tag() + ' LOGOUT\r\n');
@@ -309,8 +328,29 @@ async function hasReplyFrom(opts) {
   }
 }
 
+// True when the Gmail inbox has at least one message from `from`, since
+// `since` (YYYY-MM-DD) when given.
+async function hasReplyFrom(opts) {
+  const o = opts || {};
+  const user = headerSafe(o.user);
+  const pass = String(o.pass || '');
+  const from = headerSafe(o.from);
+  if (!user || !pass) throw new Error('Gmail inbox check is not set up');
+  if (!ADDR_RE.test(from)) return false;
+  const found = await findRepliesFrom({
+    user: user,
+    pass: pass,
+    items: [{ email: from, since: o.since }],
+    host: o.host,
+    port: o.port,
+    timeoutMs: o.timeoutMs,
+  });
+  return found.length > 0;
+}
+
 module.exports = {
   sendMail: sendMail,
+  findRepliesFrom: findRepliesFrom,
   hasReplyFrom: hasReplyFrom,
   buildMessage: buildMessage,
   imapDate: imapDate,

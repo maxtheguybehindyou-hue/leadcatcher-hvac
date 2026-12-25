@@ -3,13 +3,16 @@
 /*
  * Automatic follow-up worker for sales leads.
  *
- * The worker looks for leads that are still "Emailed" and whose follow-up
+ * Every run the worker checks the Gmail inbox for every lead that can still
+ * get an automatic follow-up. When it finds a message from a lead, it stops
+ * the follow-ups for that lead, writes a note, and sends a short alert email
+ * to the owner. This check also runs outside the send window.
+ *
+ * Then the worker looks for leads that are still "Emailed" and whose follow-up
  * date is today or earlier in Pacific time. For each lead it:
- *   1. checks the Gmail inbox for a message from the lead (so: no reply,
- *      no follow-up),
- *   2. sends the follow-up email that the dashboard shows (follow-up 1, then
+ *   1. sends the follow-up email that the dashboard shows (follow-up 1, then
  *      follow-up 2 a week later),
- *   3. writes a note on the lead and sets the next follow-up date.
+ *   2. writes a note on the lead and sets the next follow-up date.
  *
  * It runs only on weekdays between 8:00 and 17:00 Pacific time and sends at
  * most 12 emails per run. All side effects go through the callbacks given by
@@ -116,13 +119,41 @@ function isDue(p, today) {
   return (Number(p.autoFollowUps) || 0) < 2;
 }
 
+// True when the worker should watch this lead for a reply: the lead can
+// still get an automatic follow-up.
+function isWatched(p) {
+  if (!p || p.status !== 'Emailed') return false;
+  if (!EMAIL_RE.test(String(p.email || '').trim())) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.followUp || ''))) return false;
+  return (Number(p.autoFollowUps) || 0) < 2;
+}
+
+// Short email to the owner when a lead replies. Not a sales email.
+function buildReplyAlert(p, cfg) {
+  const email = String(p.email || '').trim();
+  const company = String(p.company || '').trim() || 'A lead';
+  const contact = String(p.contact || '').trim();
+  const lines = [];
+  lines.push((contact ? contact + ' at ' : '') + company + ' replied to your email.');
+  lines.push('');
+  lines.push('From: ' + email);
+  if (p.phone) lines.push('Phone: ' + String(p.phone).trim());
+  lines.push('Read and answer in Gmail: https://mail.google.com/mail/u/0/#search/from%3A' + encodeURIComponent(email));
+  lines.push('');
+  lines.push('The worker sent nothing to this lead and stopped its automatic follow-ups.');
+  return {
+    to: String(cfg.alertEmail || cfg.email || cfg.user || '').trim(),
+    subject: 'Lead replied: ' + company,
+    body: lines.join('\n'),
+  };
+}
+
 async function runFollowUps(opts) {
   const o = opts || {};
   const now = o.now instanceof Date ? o.now : new Date(o.now || Date.now());
   const cfg = o.cfg || {};
   const prospects = Array.isArray(o.prospects) ? o.prospects : [];
   const local = localNow(now);
-  const due = prospects.filter((p) => isDue(p, local.date));
   const summary = {
     ok: true,
     at: now.toISOString(),
@@ -131,10 +162,12 @@ async function runFollowUps(opts) {
     weekday: local.weekday,
     inWindow: isSendWindow(local),
     configured: !!(cfg.user && cfg.pass),
-    due: due.length,
+    due: 0,
     sent: [],
     skipped: [],
+    alerts: [],
     errors: [],
+    alertErrors: [],
     deferred: 0,
   };
 
@@ -147,7 +180,9 @@ async function runFollowUps(opts) {
   });
 
   if (o.dryRun) {
+    const due = prospects.filter((p) => isDue(p, local.date));
     summary.dry = true;
+    summary.due = due.length;
     summary.wouldSend = due.map(describe);
     return summary;
   }
@@ -155,15 +190,94 @@ async function runFollowUps(opts) {
     summary.message = 'Add GMAIL_APP_PASSWORD on Render to turn on automatic follow-ups.';
     return summary;
   }
-  if (o.enforceWindow !== false && !summary.inWindow) {
-    return summary;
-  }
 
   const max = Number.isFinite(Number(o.maxPerRun)) ? Number(o.maxPerRun) : MAX_PER_RUN;
   const save = typeof o.save === 'function' ? o.save : function () {};
   const sendMail = o.sendMail;
   const hasReply = o.hasReply;
+  const findReplies = o.findReplies;
   if (typeof sendMail !== 'function') throw new Error('No mail sender');
+
+  // Reply watch: check the inbox for every lead that can still get an
+  // automatic follow-up. This runs every hour, also outside the send window,
+  // so the owner gets the alert fast. A found reply stops follow-ups for that
+  // lead and sends one short alert email to the owner.
+  const watched = prospects.filter(isWatched);
+  if (watched.length && (typeof findReplies === 'function' || typeof hasReply === 'function')) {
+    const sinceFor = (p) => (p.emailedOn ? addDays(p.emailedOn, -2) : '');
+    let replies = [];
+    try {
+      if (typeof findReplies === 'function') {
+        replies = await findReplies(watched.map((p) => ({ id: p.id, email: String(p.email || '').trim(), since: sinceFor(p) })));
+      } else {
+        for (const p of watched) {
+          if (await hasReply(String(p.email || '').trim(), sinceFor(p))) replies.push(p.email);
+        }
+      }
+    } catch (err) {
+      // Do not send follow-ups when the inbox check fails.
+      summary.errors.push({ id: '', company: '', error: String('Inbox check: ' + (err && err.message ? err.message : err)).slice(0, 200) });
+      summary.due = prospects.filter((p) => isDue(p, local.date)).length;
+      summary.deferred = summary.due;
+      return summary;
+    }
+    const replied = new Set();
+    for (const r of Array.isArray(replies) ? replies : []) {
+      const addr = typeof r === 'string' ? r : (r && (r.email || r.from));
+      if (addr) replied.add(String(addr).trim().toLowerCase());
+    }
+    for (const p of watched) {
+      if (!replied.has(String(p.email || '').trim().toLowerCase())) continue;
+      const step = (Number(p.autoFollowUps) || 0) + 1;
+      try {
+        // Do not follow up when the lead wrote to us. Keep the lead for a
+        // person to read, and stop the automatic dates for this lead.
+        const line = 'Auto follow-up ' + local.date + ': found a message from ' + p.email +
+          ' in the Gmail inbox. Nothing sent. Read the reply.';
+        p.notes = appendNote(p.notes, line, NOTES_MAX);
+        p.followUp = '';
+        p.lastAutoAt = now.toISOString();
+        p.updatedAt = now.toISOString();
+        await save(p);
+        summary.skipped.push({ id: p.id, company: p.company, to: p.email, step: step, reason: 'reply in inbox' });
+      } catch (err) {
+        summary.errors.push({
+          id: p.id,
+          company: p.company,
+          error: String(err && err.message ? err.message : err).slice(0, 200),
+        });
+        summary.due = prospects.filter((x) => isDue(x, local.date)).length;
+        summary.deferred = summary.due;
+        return summary;
+      }
+      try {
+        const alert = buildReplyAlert(p, cfg);
+        if (!alert.to) throw new Error('No alert email address');
+        await sendMail({
+          user: cfg.user,
+          pass: cfg.pass,
+          fromName: cfg.name || '',
+          to: alert.to,
+          subject: alert.subject,
+          body: alert.body,
+        });
+        summary.alerts.push({ id: p.id, company: p.company, to: alert.to });
+      } catch (err) {
+        summary.alertErrors.push({
+          id: p.id,
+          company: p.company,
+          error: String(err && err.message ? err.message : err).slice(0, 200),
+        });
+      }
+    }
+  }
+
+  if (o.enforceWindow !== false && !summary.inWindow) {
+    return summary;
+  }
+
+  const due = prospects.filter((p) => isDue(p, local.date));
+  summary.due = due.length;
   let attempts = 0;
 
   for (const p of due) {
@@ -174,27 +288,6 @@ async function runFollowUps(opts) {
     attempts++;
     const step = (Number(p.autoFollowUps) || 0) + 1;
     try {
-      if (typeof hasReply === 'function') {
-        let replied = false;
-        try {
-          replied = await hasReply(p.email, p.emailedOn ? addDays(p.emailedOn, -2) : '');
-        } catch (err) {
-          throw new Error('Inbox check: ' + (err && err.message ? err.message : err));
-        }
-        if (replied) {
-          // Do not follow up when the lead wrote to us. Keep the lead for a
-          // person to read, and stop the automatic dates for this lead.
-          const line = 'Auto follow-up ' + local.date + ': found a message from ' + p.email +
-            ' in the Gmail inbox. Nothing sent. Read the reply.';
-          p.notes = appendNote(p.notes, line, NOTES_MAX);
-          p.followUp = '';
-          p.lastAutoAt = now.toISOString();
-          p.updatedAt = now.toISOString();
-          await save(p);
-          summary.skipped.push({ id: p.id, company: p.company, to: p.email, step: step, reason: 'reply in inbox' });
-          continue;
-        }
-      }
       const mail = buildFollowUp(p, step, cfg);
       await sendMail({
         user: cfg.user,
@@ -249,5 +342,7 @@ module.exports = {
   appendNote: appendNote,
   buildFollowUp: buildFollowUp,
   isDue: isDue,
+  isWatched: isWatched,
+  buildReplyAlert: buildReplyAlert,
   runFollowUps: runFollowUps,
 };

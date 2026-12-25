@@ -11,6 +11,7 @@
  *   DASHBOARD_KEY        dashboard passcode (GitHub repo secret)
  *   GMAIL_USER           sender Gmail address (default bigspider235@gmail.com)
  *   GMAIL_APP_PASSWORD   Gmail App Password (GitHub repo secret)
+ *   ALERT_EMAIL          reply alert address (optional; default GMAIL_USER)
  *   SALES_NAME, SALES_EMAIL, SALES_PHONE, SALES_ADDRESS   sign-off (optional)
  *   OUTREACH_TZ          clock for the send window (optional)
  */
@@ -30,6 +31,7 @@ const CFG = {
   email: process.env.SALES_EMAIL || GMAIL_USER,
   phone: process.env.SALES_PHONE || '250-207-5571',
   address: process.env.SALES_ADDRESS || '4820 Forbidden Plateau Road',
+  alertEmail: process.env.ALERT_EMAIL || GMAIL_USER,
 };
 
 async function appFetch(path, method, body) {
@@ -71,8 +73,8 @@ async function main() {
     cfg: CFG,
     now: new Date(),
     sendMail: mailer.sendMail,
-    hasReply: function (addr, since) {
-      return mailer.hasReplyFrom({ user: GMAIL_USER, pass: GMAIL_APP_PASSWORD, from: addr, since: since });
+    findReplies: function (items) {
+      return mailer.findRepliesFrom({ user: GMAIL_USER, pass: GMAIL_APP_PASSWORD, items: items });
     },
     save: saveProspect,
   });
@@ -85,7 +87,7 @@ async function main() {
       due: summary.due,
       sent: summary.sent.length,
       skipped: summary.skipped.length,
-      errors: summary.errors.length,
+      errors: summary.errors.length + summary.alertErrors.length,
       deferred: summary.deferred,
       message: summary.message || '',
     });
@@ -103,11 +105,13 @@ async function main() {
     due: summary.due,
     sent: summary.sent.map((s) => ({ id: s.id, step: s.step })),
     skipped: summary.skipped.map((s) => ({ id: s.id, reason: s.reason })),
+    alerts: summary.alerts.map((a) => ({ id: a.id, to: a.to })),
     errors: summary.errors.map((e) => ({ id: e.id, error: e.error })),
+    alertErrors: summary.alertErrors.map((e) => ({ id: e.id, error: e.error })),
     deferred: summary.deferred,
     message: summary.message || undefined,
   }));
-  if (summary.errors.length) process.exitCode = 1;
+  if (summary.errors.length || summary.alertErrors.length) process.exitCode = 1;
 }
 
 main().catch((err) => {
