@@ -223,7 +223,71 @@
       var speakBtn = null;
       var speakJob = 0;
       var speakTimer = null;
-      var tts = ('speechSynthesis' in window) ? window.speechSynthesis : null;
+      // The LeadCatcher Android app adds window.AndroidTTS. Android WebView has
+      // no speechSynthesis, so the app speaks with the phone's own text-to-speech
+      // engine. Use the same callbacks as a browser voice.
+      var nativeTts = null;
+      try { nativeTts = window.AndroidTTS || null; } catch (e) { nativeTts = null; }
+      var nativeSeq = 0;
+      var nativeHandlers = {};
+      var nativeVoice = { name: 'Phone voice', lang: 'en-US', localService: true };
+      var nativeShim = null;
+      if (nativeTts) {
+        nativeShim = {
+          speaking: false,
+          pending: false,
+          paused: false,
+          getVoices: function () { return [nativeVoice]; },
+          addEventListener: function () {},
+          resume: function () {},
+          cancel: function () {
+            if (!nativeShim.speaking && !nativeShim.pending) return;
+            try { nativeTts.stop(); } catch (e) {}
+            var old = nativeHandlers;
+            nativeHandlers = {};
+            nativeShim.speaking = false;
+            nativeShim.pending = false;
+            Object.keys(old).forEach(function (id) {
+              var u = old[id];
+              if (u && u.onerror) { try { u.onerror({ error: 'interrupted' }); } catch (e) {} }
+            });
+          },
+          speak: function (u) {
+            var id = String(++nativeSeq);
+            nativeHandlers[id] = u;
+            nativeShim.speaking = true;
+            var ok = false;
+            try { ok = nativeTts.speak(String(u.text || ''), id) !== false; } catch (e) { ok = false; }
+            if (!ok) {
+              delete nativeHandlers[id];
+              nativeShim.speaking = false;
+              if (u && u.onerror) { try { u.onerror({ error: 'synthesis-failed' }); } catch (e) {} }
+            }
+          }
+        };
+        window.__lcTtsEvent = function (id, type) {
+          var u = nativeHandlers[id];
+          if (!u) return;
+          if (type === 'start') {
+            if (u.onstart) { try { u.onstart({}); } catch (e) {} }
+            return;
+          }
+          delete nativeHandlers[id];
+          nativeShim.speaking = Object.keys(nativeHandlers).length > 0;
+          if (type === 'end') {
+            if (u.onend) { try { u.onend({}); } catch (e) {} }
+            return;
+          }
+          if (u.onerror) { try { u.onerror({ error: type === 'interrupted' ? 'interrupted' : 'synthesis-failed' }); } catch (e) {} }
+        };
+      }
+      function newUtterance(text) {
+        if (nativeShim || typeof SpeechSynthesisUtterance === 'undefined') {
+          return { text: text, voice: null, lang: 'en-US', rate: 1, pitch: 1, volume: 1 };
+        }
+        return new SpeechSynthesisUtterance(text);
+      }
+      var tts = nativeShim || (('speechSynthesis' in window) ? window.speechSynthesis : null);
       var voices = [];
       var voiceWarned = false;
       var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -318,7 +382,8 @@
         if (voiceWarned) return;
         voiceWarned = true;
         loadVoices();
-        if (!voices.length) add('sys', 'No voice came out. This browser has no built-in voice. Open this page in Chrome, Edge, or Safari.');
+        if (nativeShim) add('sys', 'No voice came out. Check that the sound is on, then tap ▶ Play again.');
+        else if (!voices.length) add('sys', 'No voice came out. This browser has no built-in voice. Open this page in Chrome, Edge, or Safari.');
         else add('sys', 'No voice came out. Tap ▶ Play again and check that the sound is on.');
       }
 
@@ -372,7 +437,7 @@
         function attempt() {
           if (job !== speakJob || mode !== 'voice') return;
           clearSpeakTimer();
-          var u = new SpeechSynthesisUtterance(body);
+          var u = newUtterance(body);
           var v = picks[stage];
           if (v) u.voice = v;
           u.lang = (v && v.lang) || 'en-US';

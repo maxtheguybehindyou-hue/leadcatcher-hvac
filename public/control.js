@@ -16,7 +16,7 @@
   };
   var CHANNEL_NOTE = {
     sms: 'Text message mode uses the same assistant as phone texts. The caller number is known, so it does not ask for a phone. Real calls and texts go through each shop\'s LeadCatcher number (Twilio, Status tab).',
-    voice: 'AI voice pickup mode uses the same assistant as phone calls. Type what the caller says out loud. On a real call the assistant speaks the reply. The caller number is known from caller ID, so it does not ask for a phone.',
+    voice: 'AI voice pickup mode uses the same assistant as phone calls. Type what the caller says out loud. To hear the voice, open the Demo tab. On a real call the assistant speaks the reply. The caller number is known from caller ID, so it does not ask for a phone.',
     webchat: 'Website chat add-on asks for the problem, name, phone, and address. It only runs for shops with the add-on turned on.',
   };
 
@@ -60,6 +60,15 @@
   function key() {
     try { return localStorage.getItem('lc_dash_key') || ''; } catch (e) { return ''; }
   }
+
+  // The phone demo runs in an iframe. The Android app's text-to-speech bridge
+  // sends its events to this page, so pass them into the demo frame.
+  window.__lcTtsEvent = function (id, type) {
+    var f = document.getElementById('demoFrame');
+    try {
+      if (f && f.contentWindow && f.contentWindow.__lcTtsEvent) f.contentWindow.__lcTtsEvent(id, type);
+    } catch (e) {}
+  };
 
   function toast(msg) {
     var t = $('toast');
@@ -272,7 +281,7 @@
       return 'Text back test ready. Type the caller message, or tap a quick message. The caller number is known, so the assistant will not ask for a phone.';
     }
     if (testChannel === 'voice') {
-      return 'Voice pickup test ready. Type what the caller says out loud. On a real call the assistant speaks the reply and listens. The caller number is known from caller ID.';
+      return 'Voice pickup test ready. Type what the caller says out loud. To hear the voice demo, open the Demo tab. On a real call the assistant speaks the reply and listens. The caller number is known from caller ID.';
     }
     return 'Website chat add-on test ready. Type a visitor message, or tap a quick message above. Use "Remove test leads" when you are done.';
   }

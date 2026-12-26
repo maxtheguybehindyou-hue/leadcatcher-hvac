@@ -2151,6 +2151,7 @@ const STATIC = {
   '/control.js': ['control.js', 'application/javascript; charset=utf-8'],
   '/control.css': ['control.css', 'text/css; charset=utf-8'],
   '/download/LeadCatcher-Phone.apk': ['LeadCatcher-Phone.apk', 'application/vnd.android.package-archive'],
+  '/download/LeadCatcher-Control.apk': ['LeadCatcher-Control.apk', 'application/vnd.android.package-archive'],
 };
 
 function leadSummary(lead) {

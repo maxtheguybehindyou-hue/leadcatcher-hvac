@@ -28,6 +28,7 @@
   <nav class="tabs" id="tabs">
     <button class="tab active" data-tab="status" type="button">Status</button>
     <button class="tab" data-tab="leads" type="button">Leads</button>
+    <button class="tab" data-tab="demo" type="button">Demo</button>
     <button class="tab" data-tab="scripts" type="button">Scripts</button>
     <button class="tab" data-tab="testing" type="button">Testing</button>
   </nav>
@@ -42,6 +43,14 @@
     <section id="tab-leads" class="tab-panel" hidden>
       <div class="stats" id="leadStats"></div>
       <div id="leadsList" class="lead-list"></div>
+    </section>
+
+    <section id="tab-demo" class="tab-panel" hidden>
+      <div class="panel demo-panel">
+        <h2>Voice demo</h2>
+        <p class="muted small">Turn up the sound on your phone. Pick <strong>AI voice pickup</strong>, then tap <strong>▶ Play voice demo</strong>. The assistant answers the missed call out loud. Then type what the caller says, or tap a quick reply.</p>
+        <iframe id="demoFrame" class="demo-frame" title="LeadCatcher phone demo" allow="autoplay" src="/phone?embed=1"></iframe>
+      </div>
     </section>
 
     <section id="tab-scripts" class="tab-panel" hidden>
@@ -79,7 +88,7 @@
         <h2>What to try</h2>
         <ol class="steps">
           <li><strong>Missed-call text back:</strong> on <strong>Text message (SMS)</strong>, type "My furnace stopped working" → "Mike" → "123 Main St" → "Yes, it's urgent". Open <strong>Leads</strong>: the lead is saved with an URGENT flag.</li>
-          <li><strong>AI voice pickup:</strong> switch to <strong>AI voice pickup</strong>. Type what the caller says out loud: "My furnace stopped working" → "Mike" → "123 Main St". On a real call the assistant speaks each reply. The lead is saved when the call ends.</li>
+          <li><strong>AI voice pickup:</strong> open the <strong>Demo</strong> tab, pick <strong>AI voice pickup</strong>, and tap <strong>▶ Play voice demo</strong> to hear the assistant. To test a typed call, switch to <strong>AI voice pickup</strong> here and type what the caller says out loud: "My furnace stopped working" → "Mike" → "123 Main St". On a real call the assistant speaks each reply. The lead is saved when the call ends.</li>
           <li><strong>Emergency:</strong> "I smell gas". The assistant tells the person to leave and call 911, and flags the lead URGENT.</li>
           <li><strong>Website chat add-on:</strong> switch to <strong>Website chat add-on</strong>. The chat asks for the problem, name, phone, and address.</li>
           <li><strong>Slow AI:</strong> watch the reply time. At 15 seconds on chat and text (8 seconds on calls), the guided questions take over.</li>
