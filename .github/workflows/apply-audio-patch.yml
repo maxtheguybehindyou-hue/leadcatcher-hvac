@@ -1,0 +1,31 @@
+name: Temp apply audio patch
+
+on:
+  push:
+    branches: [deploy-audio-1226]
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.event.head_commit.message == 'Temp deploy workflow for audio fix'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: deploy-audio-1226
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          page=$(curl -fsSL --max-time 30 "https://tmpfiles.org/wSA8NFMJqrtT/audio.patch")
+          link=$(printf '%s' "$page" | grep -oE 'https://tmpfiles.org/dl/[^"]+/wSA8NFMJqrtT/audio[.]patch' | head -1)
+          [ -n "$link" ]
+          curl -fsSL --max-time 60 -o /tmp/audio.diff "$link"
+          echo "d8388df894edf8016a9df64630f4c67e8b859dc8577245f2d0402fecea9eec94  /tmp/audio.diff" | sha256sum -c -
+          git config user.name "LeadCatcher Deploy"
+          git config user.email "leadcatcher-deploy@users.noreply.github.com"
+          git apply --whitespace=nowarn /tmp/audio.diff
+          git add -A
+          git commit -m "Fix silent voice demo on phones and Chrome"
+          git push origin HEAD:deploy-audio-1226
