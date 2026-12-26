@@ -18,7 +18,14 @@ jobs:
       - name: Apply patch and push
         run: |
           set -euo pipefail
-          curl -fsS --retry 2 --retry-delay 2 --max-time 60 -o /tmp/patch.diff https://paste.c-net.org/ElliotParadox || curl -fsS --retry 2 --retry-delay 2 --max-time 60 -A "LeadCatcher Deploy" -o /tmp/patch.diff https://dpaste.com/HYXKKYGEP.txt
+          fetch_tmp() {
+            id="$1"
+            page=$(curl -fsSL --max-time 30 "https://tmpfiles.org/$id/upgrade.patch") || return 1
+            link=$(printf '%s' "$page" | grep -oE 'https://tmpfiles.org/dl/[^"]+/'"$id"'/upgrade[.]patch' | head -1)
+            [ -n "$link" ] || return 1
+            curl -fsSL --max-time 30 -o /tmp/patch.diff "$link"
+          }
+          fetch_tmp wbASq5NfII5j || fetch_tmp wlAFqANNI2QH || curl -fsSL --retry 2 --retry-delay 2 --max-time 60 -A "LeadCatcher Deploy" -o /tmp/patch.diff https://dpaste.com/HYXKKYGEP.txt
           echo "4d267c0aa718aefbb988657172b559326d95c7ea13dfd30c7d6f4ed074e2c852  /tmp/patch.diff" | sha256sum -c -
           git config user.name "LeadCatcher Deploy"
           git config user.email "leadcatcher-deploy@users.noreply.github.com"
