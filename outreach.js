@@ -683,14 +683,16 @@ async function runFollowUps(opts) {
     const newestRaw = texts.length ? texts[texts.length - 1] : '';
     const newestClean = stripQuoted(newestRaw) || newestRaw;
     const optOutByText = forceOptOut || texts.some((t) => isOptOutText(t));
-    let tag = optOutByText ? 'opt-out' : classifyReply(newestClean);
+    const ruleTag = optOutByText ? 'opt-out' : classifyReply(newestClean);
+    let tag = ruleTag;
     let draft = '';
     if (tag !== 'opt-out' && typeof assist === 'function') {
       try {
         const a = await assist({ id: p.id, company: p.company, contact: p.contact, email: email, phone: p.phone, message: newestClean.slice(0, 3000) });
         if (a) {
           const at = String(a.tag || '').trim().toLowerCase();
-          if (isReplyTag(at)) tag = at;
+          // A clear yes stays warm, even when the lead also asks a price question.
+          if (isReplyTag(at)) tag = (ruleTag === 'interested' && at !== 'opt-out') ? 'interested' : at;
           if (tag !== 'opt-out' && typeof a.draft === 'string' && a.draft.trim()) draft = a.draft.trim().slice(0, 1200);
         }
       } catch (err) {

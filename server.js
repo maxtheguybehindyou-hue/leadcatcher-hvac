@@ -1752,7 +1752,7 @@ async function assistReplyText(info) {
     bookingUrl: OUTREACH_BOOKING_URL,
   }, SALES_SIGNOFF);
   const fallback = { tag: baseTag, draft: baseTag === 'opt-out' ? '' : outreach.buildReplyDraft(lead, baseTag, cfg), ai: false };
-  if (!AI_KEY) return fallback;
+  if (!AI_KEY || baseTag === 'opt-out') return fallback;
   const origin = String(cfg.origin || '').replace(/\/+$/, '');
   const book = outreach.bookingUrl(cfg);
   const rules = [
@@ -1762,6 +1762,7 @@ async function assistReplyText(info) {
     'Links you may use: demo ' + origin + '/phone' + (book ? '; booking link ' + book : '') + '. Phone: ' + (cfg.phone || '') + '.',
     'First, tag the lead reply with one of: interested, question, not now, opt-out, other.',
     'Then write a short reply from ' + (cfg.name || 'Max') + ' that the owner can edit and send. Use 1 to 4 short sentences and 70 words or less. Sound warm, direct, and human. Plain text only.',
+    'If the lead says yes, wants more, or asks about price after saying yes, the tag is interested, not question.',
     'If the tag is interested: answer any points and ask for a 15-minute call, or offer the booking link.',
     'If the tag is question: answer with the facts above. If you do not know the answer, say ' + (cfg.name || 'Max') + ' will answer it on a quick call.',
     'If the tag is not now: thank them, say you will not keep emailing, and leave the door open.',
@@ -1800,7 +1801,9 @@ async function assistReplyText(info) {
     }
     if (!obj || typeof obj !== 'object') return fallback;
     const aiTag = String(obj.tag || '').trim().toLowerCase();
-    const tag = outreach.isReplyTag(aiTag) ? aiTag : baseTag;
+    let tag = outreach.isReplyTag(aiTag) ? aiTag : baseTag;
+    // A clear yes stays warm, even when the lead also asks a price question.
+    if (baseTag === 'interested' && tag !== 'opt-out') tag = 'interested';
     let draft = typeof obj.draft === 'string' ? obj.draft.trim().slice(0, 1200) : '';
     if (tag === 'opt-out') draft = '';
     else if (!draft) draft = outreach.buildReplyDraft(lead, tag, cfg);
