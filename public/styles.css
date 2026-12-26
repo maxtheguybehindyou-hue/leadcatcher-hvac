@@ -641,3 +641,13 @@ details.panel > summary { cursor: pointer; }
 .reply-draft { width: 100%; margin-top: 4px; font: inherit; font-size: 13px; line-height: 1.45; border: 1px solid var(--line); border-radius: 9px; padding: 10px; resize: vertical; background: #fff; color: var(--ink); }
 .reply-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .reply-empty { color: var(--muted); margin: 0; }
+
+/* Outreach settings, reply queue, wake-up date, CSV import */
+.settings-grid { margin-top: 10px; }
+.settings-checks { display: flex; flex-wrap: wrap; gap: 8px; }
+.reply-status { margin: 8px 0 0; font-size: 13px; color: #334155; }
+.reply-queued { background: #fef3c7; border: 1px solid #fcd34d; color: #7c2d12; border-radius: 8px; padding: 6px 9px; font-weight: 600; }
+.reply-wake { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.reply-wake .outreach-field { margin-top: 0; min-width: 160px; }
+.import-result { margin-top: 10px; }
+.import-skipped { margin: 6px 0 0; padding-left: 18px; }

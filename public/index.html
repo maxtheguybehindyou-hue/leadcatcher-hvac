@@ -61,11 +61,26 @@
         <div class="panel-head">
           <div>
             <h2>Sales leads</h2>
-            <p class="muted">The best-fit shops show at the top. Click a lead to see its details, its call script, a ready email, and follow-up emails. Names, numbers, and email addresses come from each company's public website. Call the business line, or send the email from your own email account.</p>
+            <p class="muted">The best-fit shops show at the top. Click a lead to see its details, its call script, a ready email, and follow-up emails. Names, numbers, and email addresses come from each company's public website. Call the business line, or send the email from your own email account. The hourly worker can also send first emails and follow-ups automatically when that is on in <strong>Automatic sending settings</strong>. Use the hold switch there to pause all automatic sends for review.</p>
           </div>
         </div>
         <div id="workerStatus" class="worker-status" hidden></div>
         <div id="subjectTest" class="subject-test" hidden></div>
+        <details class="signoff" id="outreachSettingsBox">
+          <summary><strong>Automatic sending settings</strong> <span class="muted small">First emails, follow-ups, daily limit, booking link, and the hold switch.</span></summary>
+          <div class="form-grid signoff-grid settings-grid">
+            <label class="span-2">Booking link<input id="setBookingUrl" maxlength="300" placeholder="https://calendly.com/..."></label>
+            <label>Daily send limit<input id="setDailyMax" type="number" min="1" max="100" step="1" value="25"></label>
+            <div class="settings-checks span-2">
+              <label class="check"><input id="setAutoFirst" type="checkbox"> Send first emails automatically</label>
+              <label class="check"><input id="setHoldSends" type="checkbox"> Pause all automatic sends (hold for review)</label>
+              <label class="check"><input id="setThirdFollowUp" type="checkbox"> Send a third follow-up</label>
+              <label class="check"><input id="setBouncePause" type="checkbox"> Pause sends when bounce rate is high</label>
+            </div>
+            <div class="form-actions span-2"><button class="btn small" type="button" id="saveOutreachSettings">Save settings</button></div>
+          </div>
+          <p class="muted small signoff-note">The worker sends only on weekdays between 8:00 and 17:00 Pacific time. New leads marked Not called with a valid email get a first email when automatic first emails are on. Turn on hold for review to stop all automatic sending (replies and opt-outs are still checked).</p>
+        </details>
         <details class="signoff" id="signoffBox">
           <summary><strong>Your sign-off for scripts and emails</strong> <span class="muted small">Your name, phone, email, and mailing address. Sales emails must include them.</span></summary>
           <div class="form-grid signoff-grid">
@@ -96,6 +111,15 @@
           <div class="form-actions span-2"><button class="btn" type="submit">Add sales lead</button></div>
         </form>
       </details>
+      <details class="panel" id="importCsvBox">
+        <summary><strong>Import leads from CSV</strong> <span class="muted small">Add many shops at once. Duplicates are skipped.</span></summary>
+        <p class="muted small" style="margin-top:10px">The first row must be a header with <code>company</code>. It can also have <code>contact</code>, <code>phone</code>, <code>email</code>, <code>city</code>, <code>province</code>, <code>priority</code>, <code>website</code>, and <code>fitNote</code>. Up to 200 rows at a time. Rows with no company, a bad email, a do-not-email address, or a duplicate email, phone, or company are skipped. New leads start as "Not called".</p>
+        <div class="row" style="margin-top:10px;gap:8px;align-items:center;flex-wrap:wrap">
+          <input id="importCsvFile" type="file" accept=".csv,text/csv">
+          <button class="btn small" type="button" id="importCsvBtn">Import CSV</button>
+        </div>
+        <div id="importCsvResult" class="muted small import-result"></div>
+      </details>
     </section>
 
     <section id="tab-replies" class="tab-panel" hidden>
@@ -103,11 +127,15 @@
         <div class="panel-head">
           <div>
             <h2>Lead replies</h2>
-            <p class="muted">Replies from sales leads, warm leads first. Each reply stopped the automatic follow-ups. Edit the draft and send it from your own email, or answer in Gmail.</p>
+            <p class="muted">Replies from sales leads, warm leads first. Each reply stopped the automatic follow-ups. Edit a draft and click <strong>Queue reply</strong>: the hourly worker sends it on the next weekday run. Or copy it and send it from your own email app, or answer in Gmail. For a "not now" reply, set a wake-up date and the worker sends a short check-in then.</p>
           </div>
         </div>
         <div id="repliesList" class="replies-list"></div>
       </div>
+      <details class="panel" id="suppressBox">
+        <summary><strong>Do-not-email list</strong> <span class="muted small">Addresses that opted out or bounced. The worker never emails them.</span></summary>
+        <div id="suppressList"></div>
+      </details>
     </section>
 
     <section id="tab-billing" class="tab-panel" hidden>

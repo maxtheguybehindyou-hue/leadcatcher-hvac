@@ -162,6 +162,7 @@
     renderFormAddons();
     renderProspects();
     renderReplies();
+    renderSuppressList();
     renderBilling();
     renderAddons();
     if (keepShopId) renderKeep();
@@ -1041,8 +1042,12 @@
     return s && !/[.!?]$/.test(s) ? s + '.' : s;
   }
 
+  // Stored A/B wins. A lead without one (new lead) previews the version the
+  // worker will pick next: the leader, or the version with fewer emailed leads.
   function subjectVariantOf(p) {
-    return String((p && p.subjectVariant) || '').toUpperCase() === 'B' ? 'B' : 'A';
+    var v = String((p && p.subjectVariant) || '').toUpperCase();
+    if (v === 'A' || v === 'B') return v;
+    return nextSubjectVariantLocal();
   }
 
   // Same subject lines as subjectFor() in outreach.js.
@@ -1071,12 +1076,17 @@
       lines.push('Most HVAC shops lose jobs to voicemail. The caller does not leave a message. They just call the next shop. LeadCatcher sends them a text in under a minute, so the job stays with ' + withDot(p.company));
       lines.push('');
       lines.push('Want one of the first three spots? Reply "yes" and I will set it up.' + (origin ? ' Or try the 2-minute demo: ' + origin + '/phone' : ''));
-    } else {
+    } else if (step === 2) {
       lines.push('Last note from me about missed calls at ' + withDot(p.company));
       lines.push('');
       lines.push('The first three shops get setup for $199 (normal $400), then $249 a month. Try it for 14 days. If you do not like it, I refund the setup fee.');
       lines.push('');
       lines.push('Want a spot? Reply "yes" and I will set it up.');
+    } else {
+      var closeCompany = String(p.company || 'your shop').trim().replace(/[.!?]+$/, '');
+      lines.push('Should I close the file on missed calls at ' + closeCompany + '?');
+      lines.push('');
+      lines.push('If now is not the time, reply "no" and I will stop. If you want to see how LeadCatcher catches missed calls, reply "yes" and I will set it up.');
     }
     var book = bookingUrlValue();
     if (book) { lines.push(''); lines.push('Or pick a time for a 15-minute call here: ' + book); }
@@ -1099,7 +1109,9 @@
     var lines = [];
     lines.push('Hi ' + (first || 'there') + ',');
     lines.push('');
-    lines.push('I came across ' + p.company + (p.city ? ' in ' + p.city : '') + '.' + (fit ? ' I saw on your website: ' + fit : ''));
+    var company = String(p.company || '').trim();
+    var city = String(p.city || '').trim();
+    lines.push('I came across ' + company + (city ? ' in ' + city : '') + '.' + (fit ? ' I saw on your website: ' + fit : ''));
     lines.push('');
     lines.push('When a call goes to voicemail, most people do not leave a message. They call the next shop. I help HVAC shops catch those customers with LeadCatcher. I give your shop a LeadCatcher number for customers to call. It rings your phone first. If you miss the call, the caller gets a text in under a minute. The AI can also answer the call and send you the problem, name, and address. You install nothing. Any phone works, even an iPhone.');
     lines.push('');
@@ -1157,6 +1169,20 @@
     if (!p.emailedOn) return '';
     var f1 = followUpEmailFor(p, 1);
     var f2 = followUpEmailFor(p, 2);
+    var thirdOn = !!(state.config && state.config.outreach && state.config.outreach.settings && state.config.outreach.settings.thirdFollowUp === true);
+    var thirdHtml = '';
+    if (thirdOn) {
+      var f3 = followUpEmailFor(p, 3);
+      thirdHtml = '<div class="script-head"><h4>Follow-up 3 (optional, about a week later)</h4>' +
+          '<div class="outreach-actions">' +
+            '<button class="btn ghost small" type="button" id="prCopyFollow3">Copy follow-up 3</button>' +
+            '<a class="btn ghost small" id="prOpenFollow3" href="' + esc(mailtoFor(f3.to, f3.subject, f3.body)) + '">Open in email app</a>' +
+          '</div></div>' +
+        '<p class="muted small">Subject: ' + esc(f3.subject) + '</p>' +
+        '<textarea class="followup-body" id="prFollow3Body" rows="9" readonly>' + esc(f3.body) + '</textarea>';
+    } else {
+      thirdHtml = '<p class="muted small">Third follow-up is off. Turn it on in Automatic sending settings.</p>';
+    }
     return '<details class="followups" id="followUpBox">' +
       '<summary><strong>Follow-up emails</strong> <span class="muted small">If there is no reply, send a short nudge, then a last note.</span></summary>' +
       '<div class="script-head"><h4>Follow-up 1 (2-3 days later)</h4>' +
@@ -1173,7 +1199,8 @@
         '</div></div>' +
       '<p class="muted small">Subject: ' + esc(f2.subject) + '</p>' +
       '<textarea class="followup-body" id="prFollow2Body" rows="9" readonly>' + esc(f2.body) + '</textarea>' +
-      '<p class="muted small">No reply after follow-up 2? Set Status to No. If a lead replies "stop", set Status to Do not call and do not email again.</p>' +
+      thirdHtml +
+      '<p class="muted small">No reply after the final follow-up? Set Status to No. If a lead replies "stop", set Status to Do not call and do not email again.</p>' +
       '</details>';
   }
 
@@ -1195,6 +1222,11 @@
       if ($('prFollow2Body')) $('prFollow2Body').value = f2.body;
       if ($('prOpenFollow1')) $('prOpenFollow1').setAttribute('href', mailtoFor(f1.to, f1.subject, f1.body));
       if ($('prOpenFollow2')) $('prOpenFollow2').setAttribute('href', mailtoFor(f2.to, f2.subject, f2.body));
+      if ($('prFollow3Body')) {
+        var f3 = followUpEmailFor(p, 3);
+        $('prFollow3Body').value = f3.body;
+        if ($('prOpenFollow3')) $('prOpenFollow3').setAttribute('href', mailtoFor(f3.to, f3.subject, f3.body));
+      }
     }
   }
 
@@ -1206,37 +1238,80 @@
     var box = $('workerStatus');
     if (!box) return;
     var ocfg = (state.config && state.config.outreach) || {};
+    var settings = ocfg.settings || {};
+    var hold = settings.holdSends === true;
     var last = ocfg.last;
     if (!last || !last.at) {
       box.hidden = false;
       box.className = 'worker-status stale';
-      box.innerHTML = '<span class="dot"></span><span>The hourly worker has no run on record yet.</span>';
+      box.innerHTML = '<span class="dot"></span><span>The hourly worker has no run on record yet.</span>' +
+        (hold ? '<span class="badge warn">Sends on hold</span>' : '');
       return;
     }
     var t = new Date(last.at).getTime();
     var ageMin = t ? Math.max(0, Math.floor((Date.now() - t) / 60000)) : 0;
     var stale = ageMin > 150;
+    var bouncePaused = last.paused === 'bounces';
+    var errors = Number(last.errors) || 0;
     var when = t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : last.at;
     var bits = ['Worker last ran: ' + when + ' (' + timeAgo(last.at) + ')'];
     bits.push('Sent: ' + (Number(last.sent) || 0));
     bits.push('Replies: ' + (Number(last.replies) || 0));
-    if (Number(last.errors) > 0) bits.push('Errors: ' + last.errors);
+    if (Number(last.bounces) > 0) bits.push('Bounces: ' + last.bounces);
+    if (errors > 0) bits.push('Errors: ' + errors);
     if (ocfg.watchAlertAt) bits.push('Last run alert: ' + timeAgo(ocfg.watchAlertAt));
+    if (last.message) bits.push(last.message);
+    if (last.lastError) bits.push('Last error: ' + last.lastError);
+    var badges = '';
+    if (hold) badges += '<span class="badge warn">Sends on hold</span>';
+    if (bouncePaused) badges += '<span class="badge danger">Paused: high bounce rate</span>';
+    if (errors > 0) badges += '<span class="badge danger">Errors in last run</span>';
+    if (stale) badges += '<span class="badge warn">Check the worker</span>';
     box.hidden = false;
-    box.className = 'worker-status' + (stale || Number(last.errors) > 0 ? ' stale' : '');
-    box.innerHTML = '<span class="dot"></span><span>' + esc(bits.join(' · ')) + '</span>' +
-      (stale ? '<span class="badge warn">Check the worker</span>' : '');
+    box.className = 'worker-status' + (stale || errors > 0 || bouncePaused || hold ? ' stale' : '');
+    box.innerHTML = '<span class="dot"></span><span>' + esc(bits.join(' · ')) + '</span>' + badges;
+  }
+
+  function renderOutreachSettings() {
+    var ocfg = (state.config && state.config.outreach) || {};
+    var settings = ocfg.settings || {};
+    if ($('setBookingUrl')) $('setBookingUrl').value = String(settings.bookingUrl || '');
+    if ($('setDailyMax')) $('setDailyMax').value = Number(settings.dailyMax) > 0 ? Number(settings.dailyMax) : 25;
+    if ($('setAutoFirst')) $('setAutoFirst').checked = settings.autoFirst === true;
+    if ($('setHoldSends')) $('setHoldSends').checked = settings.holdSends === true;
+    if ($('setThirdFollowUp')) $('setThirdFollowUp').checked = settings.thirdFollowUp === true;
+    if ($('setBouncePause')) $('setBouncePause').checked = settings.bouncePause !== false;
   }
 
   function subjectStatsLocal() {
     var out = { A: { sent: 0, replies: 0 }, B: { sent: 0, replies: 0 } };
     (state.prospects || []).forEach(function (p) {
       if (!p || !/^\d{4}-\d{2}-\d{2}$/.test(String(p.emailedOn || ''))) return;
-      var v = subjectVariantOf(p);
+      var v = String(p.subjectVariant || '').toUpperCase() === 'B' ? 'B' : 'A';
       out[v].sent++;
       if (isRepliedProspect(p) && p.replyTag !== 'opt-out') out[v].replies++;
     });
     return out;
+  }
+
+  function subjectLeaderLocal(st) {
+    if (!st) st = subjectStatsLocal();
+    if (st.A.sent >= 5 && st.B.sent >= 5) {
+      var ra = st.A.replies / st.A.sent;
+      var rb = st.B.replies / st.B.sent;
+      if (rb > ra) return 'B';
+      if (ra > rb) return 'A';
+    }
+    return '';
+  }
+
+  function nextSubjectVariantLocal() {
+    var st = subjectStatsLocal();
+    var leader = subjectLeaderLocal(st);
+    if (leader) return leader;
+    if (st.A.sent < st.B.sent) return 'A';
+    if (st.B.sent < st.A.sent) return 'B';
+    return 'A';
   }
 
   function renderSubjectTest() {
@@ -1244,24 +1319,21 @@
     if (!box) return;
     var st = subjectStatsLocal();
     if (!st.A.sent && !st.B.sent) { box.hidden = true; return; }
-    var leader = '';
-    if (st.A.sent >= 5 && st.B.sent >= 5) {
-      var ra = st.A.replies / st.A.sent;
-      var rb = st.B.replies / st.B.sent;
-      if (rb > ra) leader = 'B';
-      else if (ra > rb) leader = 'A';
-    }
+    var leader = subjectLeaderLocal(st);
+    var next = nextSubjectVariantLocal();
     function rate(x) { return x.sent ? Math.round(x.replies / x.sent * 100) + '%' : '0%'; }
     var leadTxt = leader
-      ? 'Version ' + leader + ' leads. New leads get version ' + leader + '.'
+      ? 'Version ' + leader + ' leads. New first emails get version ' + leader + '.'
       : ((st.A.sent < 5 || st.B.sent < 5)
-        ? 'Too early to tell. Each version needs at least 5 sends. New leads get the version with fewer sends.'
-        : 'Tie. New leads get the version with fewer sends.');
+        ? 'Too early to tell. Each version needs at least 5 sends. New first emails go to the version with fewer sends.'
+        : 'Tie. New first emails go to the version with fewer sends.');
     box.hidden = false;
     box.innerHTML = '<strong>Subject line test</strong>' +
       '<div class="subj-line">A "Missed calls at ...": ' + st.A.sent + ' sent, ' + st.A.replies + ' replies (' + rate(st.A) + ')</div>' +
       '<div class="subj-line">B "Question about missed calls at ...": ' + st.B.sent + ' sent, ' + st.B.replies + ' replies (' + rate(st.B) + ')</div>' +
-      '<div class="subj-line muted small">' + esc(leadTxt) + '</div>';
+      (!leader ? '<div class="subj-line">Next first email: version ' + next + '.</div>' : '') +
+      '<div class="subj-line muted small">' + esc(leadTxt) + '</div>' +
+      (st.A.sent > st.B.sent ? '<div class="subj-line muted small">A includes earlier hand-sent leads. New sends balance both versions.</div>' : '');
   }
 
   function repliedList() {
@@ -1288,9 +1360,37 @@
       var label = REPLY_LABELS[tag] || 'Reply';
       var cls = tag === 'interested' ? 'ok' : tag === 'question' ? 'info' : (tag === 'opt-out' || tag === 'not now') ? 'danger' : 'warn';
       var when = p.replyAt ? new Date(p.replyAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
-      var draft = p.replyDraft || '';
+      var draft = tag === 'opt-out' ? '' : (p.replySendText || p.replyDraft || '');
+      var queued = !!p.replyQueuedAt;
       var mailto = mailtoFor(p.email || '', 'Re: ' + subjectForProspect(p), draft);
       var gmail = 'https://mail.google.com/mail/u/0/#search/from%3A' + encodeURIComponent(p.email || '');
+      var actions = '';
+      var extra = '';
+      if (tag !== 'opt-out') {
+        if (draft) actions += '<button class="btn small" type="button" data-copy-reply="' + esc(p.id) + '">Copy answer</button>';
+        if (draft && p.email) actions += '<a class="btn ghost small" href="' + esc(mailto) + '">Open in email app</a>';
+        if (p.email) actions += '<button class="btn small" type="button" data-queue-reply="' + esc(p.id) + '">' + (queued ? 'Update queued reply' : 'Queue reply') + '</button>';
+        if (queued) actions += '<button class="btn ghost small danger" type="button" data-cancel-reply="' + esc(p.id) + '">Cancel queue</button>';
+        if (queued) {
+          extra += '<p class="reply-status reply-queued">Queued — the worker sends it on the next weekday run.</p>';
+        } else if (p.replySentAt) {
+          var sentAt = new Date(p.replySentAt);
+          var sentTxt = isNaN(sentAt.getTime()) ? p.replySentAt : sentAt.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+          extra += '<p class="reply-status">Reply sent ' + esc(sentTxt) + ' by the worker.</p>';
+        }
+        if (tag === 'not now') {
+          var wakeVal = /^\d{4}-\d{2}-\d{2}$/.test(String(p.wakeAt || '')) ? p.wakeAt : '';
+          var wakeSent = !!(p.wakeAt && p.wakeDoneFor && p.wakeDoneFor === p.wakeAt);
+          extra += '<div class="reply-wake">' +
+            '<label class="outreach-field">Wake-up date<input type="date" data-wake-date="' + esc(p.id) + '" value="' + esc(wakeVal) + '"></label>' +
+            '<button class="btn ghost small" type="button" data-save-wake="' + esc(p.id) + '">Save wake-up date</button>' +
+            (wakeSent ? '<span class="muted small">Wake-up email sent.</span>' : '') +
+            '<span class="muted small">The worker sends a short check-in on this date (weekdays, 8:00-17:00 PT).</span>' +
+          '</div>';
+        }
+      }
+      actions += (p.email ? '<a class="btn ghost small" href="' + esc(gmail) + '" target="_blank" rel="noopener">Read in Gmail</a>' : '') +
+        '<button class="btn ghost small" type="button" data-open-lead="' + esc(p.id) + '">Open lead</button>';
       return '<article class="reply-card" data-reply="' + esc(p.id) + '">' +
         '<div class="reply-head"><h3>' + esc(p.company || 'Lead') + '</h3><span class="badge ' + cls + '">' + esc(label) + '</span>' + (when ? '<span class="muted small">' + esc(when) + '</span>' : '') + '</div>' +
         '<p class="reply-meta">' + (p.contact ? esc(p.contact) + ' · ' : '') +
@@ -1300,19 +1400,34 @@
         (tag === 'opt-out'
           ? '<p class="muted small" style="margin-top:8px">This lead asked you to stop. The address is on the do-not-email list. The worker will not email this lead again.</p>'
           : '<label class="outreach-field" style="margin-top:10px">Suggested answer (edit before you send)' +
-            '<textarea class="reply-draft" id="replyDraft-' + esc(p.id) + '" rows="' + Math.min(12, Math.max(4, draft.split('\n').length + 1)) + '">' + esc(draft) + '</textarea></label>') +
-        '<div class="reply-actions">' +
-          (tag !== 'opt-out' && draft ? '<button class="btn small" type="button" data-copy-reply="' + esc(p.id) + '">Copy answer</button>' : '') +
-          (tag !== 'opt-out' && draft && p.email ? '<a class="btn ghost small" href="' + esc(mailto) + '">Open in email app</a>' : '') +
-          (p.email ? '<a class="btn ghost small" href="' + esc(gmail) + '" target="_blank" rel="noopener">Read in Gmail</a>' : '') +
-          '<button class="btn ghost small" type="button" data-open-lead="' + esc(p.id) + '">Open lead</button>' +
-        '</div>' +
+            '<textarea class="reply-draft" id="replyDraft-' + esc(p.id) + '" rows="' + Math.min(14, Math.max(4, draft.split('\n').length + 1)) + '">' + esc(draft) + '</textarea></label>') +
+        '<div class="reply-actions">' + actions + '</div>' + extra +
       '</article>';
     }).join('');
   }
 
+  function renderSuppressList() {
+    var box = $('suppressList');
+    if (!box) return;
+    var list = Array.isArray(state.suppressions) ? state.suppressions.slice() : [];
+    list.sort(function (a, b) { return String(b.at || '').localeCompare(String(a.at || '')); });
+    if (!list.length) {
+      box.innerHTML = '<p class="muted small" style="margin:8px 0 0">No addresses on the do-not-email list.</p>';
+      return;
+    }
+    box.innerHTML = '<p class="muted small" style="margin:8px 0 6px">' + list.length + ' address' + (list.length === 1 ? '' : 'es') + ' on the list. The worker never emails these addresses.</p>' +
+      '<div class="table-wrap"><table class="leads-table"><thead><tr><th>Email</th><th>Company</th><th>Reason</th><th>When</th></tr></thead><tbody>' +
+      list.map(function (s) {
+        var reason = s.reason === 'opt-out' ? 'Opted out' : s.reason === 'bounced' ? 'Bounced' : 'Added by hand';
+        var when = '';
+        if (s.at) { var d = new Date(s.at); if (!isNaN(d.getTime())) when = d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }); }
+        return '<tr><td>' + esc(s.email || '') + '</td><td>' + esc(s.company || '') + '</td><td>' + esc(reason) + '</td><td>' + esc(when) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+
   function renderProspects() {
     renderWorkerStatus();
+    renderOutreachSettings();
     renderSubjectTest();
     var ranked = rankProspects();
     $('salesName').value = salesName;
@@ -1401,6 +1516,57 @@
     el.addEventListener('input', saveSignoff);
   });
 
+  if ($('saveOutreachSettings')) {
+    $('saveOutreachSettings').addEventListener('click', async function () {
+      var daily = Number($('setDailyMax') ? $('setDailyMax').value : 25);
+      if (!isFinite(daily) || daily < 1 || daily > 100 || Math.floor(daily) !== daily) { toast('Daily limit must be 1 to 100'); return; }
+      var body = {
+        bookingUrl: $('setBookingUrl') ? $('setBookingUrl').value.trim() : '',
+        dailyMax: daily,
+        autoFirst: !!($('setAutoFirst') && $('setAutoFirst').checked),
+        holdSends: !!($('setHoldSends') && $('setHoldSends').checked),
+        thirdFollowUp: !!($('setThirdFollowUp') && $('setThirdFollowUp').checked),
+        bouncePause: !!($('setBouncePause') && $('setBouncePause').checked),
+      };
+      try {
+        await api('/api/outreach/settings', { method: 'POST', body: body });
+        toast('Settings saved');
+        await fetchState();
+      } catch (err) { if (err.message !== 'locked') toast(err.message); }
+    });
+  }
+
+  if ($('importCsvBtn')) {
+    $('importCsvBtn').addEventListener('click', async function () {
+      var fileEl = $('importCsvFile');
+      var out = $('importCsvResult');
+      var file = fileEl && fileEl.files && fileEl.files[0];
+      if (!file) { toast('Pick a CSV file first'); return; }
+      var btn = $('importCsvBtn');
+      btn.disabled = true;
+      if (out) out.textContent = 'Importing...';
+      try {
+        var csvText = await file.text();
+        var res = await api('/api/prospects/import', { method: 'POST', body: { csv: csvText } });
+        var added = Number(res.added) || 0;
+        var skipped = Array.isArray(res.skipped) ? res.skipped : [];
+        var msg = 'Added ' + added + ' lead' + (added === 1 ? '' : 's') + '. Skipped ' + skipped.length + ' row' + (skipped.length === 1 ? '' : 's') + '.';
+        if (out) {
+          out.innerHTML = '<strong>' + esc(msg) + '</strong>' + (skipped.length
+            ? '<ul class="import-skipped">' + skipped.slice(0, 25).map(function (s) {
+                return '<li>Row ' + esc(s.row) + (s.company ? ' (' + esc(s.company) + ')' : '') + ': ' + esc(s.reason || 'skipped') + '</li>';
+              }).join('') + (skipped.length > 25 ? '<li>...and ' + (skipped.length - 25) + ' more.</li>' : '') + '</ul>'
+            : '');
+        }
+        toast(msg);
+        await fetchState();
+      } catch (err) {
+        if (out) out.textContent = err.message || 'Import failed';
+        if (err.message !== 'locked') toast(err.message || 'Import failed');
+      } finally { btn.disabled = false; }
+    });
+  }
+
   $('prospectList').addEventListener('click', function (e) {
     var row = e.target.closest('[data-prospect]');
     if (!row) return;
@@ -1408,7 +1574,7 @@
     renderProspects();
   });
 
-  $('repliesList').addEventListener('click', function (e) {
+  $('repliesList').addEventListener('click', async function (e) {
     var copyBtn = e.target.closest('[data-copy-reply]');
     if (copyBtn) {
       var id = copyBtn.getAttribute('data-copy-reply');
@@ -1416,6 +1582,45 @@
       var text = ta ? ta.value : '';
       if (!text) { toast('No draft to copy'); return; }
       copyText(text).then(function () { toast('Answer copied: paste it into your email'); }).catch(function () { toast('Copy failed'); });
+      return;
+    }
+    var queueBtn = e.target.closest('[data-queue-reply]');
+    if (queueBtn) {
+      var qid = queueBtn.getAttribute('data-queue-reply');
+      var qta = document.getElementById('replyDraft-' + qid);
+      var qtext = qta ? qta.value.trim() : '';
+      if (!qtext) { toast('Write a reply first'); return; }
+      try {
+        await api('/api/prospects/' + encodeURIComponent(qid), {
+          method: 'PATCH',
+          body: { replySendText: qtext, replyQueuedAt: new Date().toISOString() },
+        });
+        toast('Reply queued. The worker sends it on the next weekday run.');
+        await fetchState();
+      } catch (err) { if (err.message !== 'locked') toast(err.message); }
+      return;
+    }
+    var cancelBtn = e.target.closest('[data-cancel-reply]');
+    if (cancelBtn) {
+      var cid = cancelBtn.getAttribute('data-cancel-reply');
+      try {
+        await api('/api/prospects/' + encodeURIComponent(cid), { method: 'PATCH', body: { replyQueuedAt: '' } });
+        toast('Queued reply cancelled');
+        await fetchState();
+      } catch (err) { if (err.message !== 'locked') toast(err.message); }
+      return;
+    }
+    var wakeBtn = e.target.closest('[data-save-wake]');
+    if (wakeBtn) {
+      var wid = wakeBtn.getAttribute('data-save-wake');
+      var winput = document.querySelector('[data-wake-date="' + wid + '"]');
+      var wval = winput ? winput.value : '';
+      if (wval && !/^\d{4}-\d{2}-\d{2}$/.test(wval)) { toast('Pick a wake-up date first'); return; }
+      try {
+        await api('/api/prospects/' + encodeURIComponent(wid), { method: 'PATCH', body: { wakeAt: wval } });
+        toast(wval ? 'Wake-up date saved' : 'Wake-up date cleared');
+        await fetchState();
+      } catch (err) { if (err.message !== 'locked') toast(err.message); }
       return;
     }
     var openBtn = e.target.closest('[data-open-lead]');
@@ -1448,8 +1653,8 @@
       copyText('To: ' + (p.email || '') + '\nSubject: ' + subj + '\n\n' + msg).then(function () { toast('Email copied: paste it into your email app'); }).catch(function () { toast('Copy failed'); });
       return;
     }
-    if (e.target.closest('#prCopyFollow1') || e.target.closest('#prCopyFollow2')) {
-      var fstep = e.target.closest('#prCopyFollow1') ? 1 : 2;
+    if (e.target.closest('#prCopyFollow1') || e.target.closest('#prCopyFollow2') || e.target.closest('#prCopyFollow3')) {
+      var fstep = e.target.closest('#prCopyFollow1') ? 1 : (e.target.closest('#prCopyFollow2') ? 2 : 3);
       var fmail = followUpEmailFor(p, fstep);
       copyText('To: ' + (p.email || '') + '\nSubject: ' + fmail.subject + '\n\n' + fmail.body).then(function () { toast('Follow-up copied: paste it into your email app'); }).catch(function () { toast('Copy failed'); });
       return;

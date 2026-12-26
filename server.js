@@ -360,7 +360,25 @@ function normalizeDb(data) {
     lastAt: cleanStr(d.outreachWeekly.lastAt, 40),
   };
   if (!d.outreachWatch || typeof d.outreachWatch !== 'object') d.outreachWatch = { lastAlertAt: '' };
-  d.outreachWatch = { lastAlertAt: cleanStr(d.outreachWatch.lastAlertAt, 40) };
+  d.outreachWatch = {
+    lastAlertAt: cleanStr(d.outreachWatch.lastAlertAt, 40),
+    lastRunFor: cleanStr(d.outreachWatch.lastRunFor, 40),
+  };
+
+  // Automatic sending settings, editable in the dashboard (Sales leads tab).
+  const oc = d.outreachConfig && typeof d.outreachConfig === 'object' ? d.outreachConfig : {};
+  const savedBook = cleanStr(oc.bookingUrl, 300);
+  const dm = Number(oc.dailyMax);
+  d.outreachConfig = {
+    bookingUrl: /^https?:\/\/[^\s]+$/i.test(savedBook) ? savedBook : '',
+    autoFirst: typeof oc.autoFirst === 'boolean' ? oc.autoFirst : true,
+    holdSends: oc.holdSends === true,
+    thirdFollowUp: oc.thirdFollowUp === true,
+    bouncePause: typeof oc.bouncePause === 'boolean' ? oc.bouncePause : true,
+    dailyMax: oc.dailyMax !== undefined && oc.dailyMax !== null && oc.dailyMax !== '' && Number.isFinite(dm)
+      ? Math.max(1, Math.min(100, Math.floor(dm)))
+      : 25,
+  };
 
   // Add-on catalog: the built-in website chat add-on plus any custom add-ons.
   if (!Array.isArray(d.addons)) d.addons = [];
@@ -410,6 +428,12 @@ function normalizeDb(data) {
         replyTag: outreach.isReplyTag(p.replyTag) ? String(p.replyTag).trim().toLowerCase() : '',
         replySnippet: cleanStr(p.replySnippet, 500),
         replyDraft: cleanStr(p.replyDraft, 1200),
+        replySendText: cleanStr(p.replySendText, 3000),
+        replyQueuedAt: cleanStr(p.replyQueuedAt, 40),
+        replySentAt: cleanStr(p.replySentAt, 40),
+        wakeAt: /^\d{4}-\d{2}-\d{2}$/.test(String(p.wakeAt || '')) ? String(p.wakeAt) : '',
+        wakeDoneFor: /^\d{4}-\d{2}-\d{2}$/.test(String(p.wakeDoneFor || '')) ? String(p.wakeDoneFor) : '',
+        wakeSentAt: cleanStr(p.wakeSentAt, 40),
         emailBad: p.emailBad === true || p.status === 'Bad email',
         subjectVariant: ['A', 'B'].includes(p.subjectVariant) ? p.subjectVariant : '',
         seeded: !!p.seeded,
@@ -417,10 +441,10 @@ function normalizeDb(data) {
     });
 
   // Subject line test: leads emailed before this update used version A.
-  // Other leads start on the version with fewer sends (or the leader).
+  // Un-emailed leads keep what they have (or stay empty) and get the balanced
+  // version when they are sent, so the balance counts real emails only.
   for (const p of d.prospects) {
-    if (p.subjectVariant) continue;
-    p.subjectVariant = p.emailedOn ? 'A' : outreach.nextSubjectVariant(d.prospects);
+    if (!p.subjectVariant && /^\d{4}-\d{2}-\d{2}$/.test(String(p.emailedOn || ''))) p.subjectVariant = 'A';
   }
 
   // Shops saved before newer updates get the new defaults.
@@ -817,6 +841,88 @@ function prospectScore(p) {
 }
 function publicProspect(p) {
   return Object.assign({}, p, { score: prospectScore(p), suppressed: isSuppressed(p.email) });
+}
+// Effective call booking link: the link saved in the dashboard wins; the
+// BOOKING_URL env var stays as the fallback.
+function effectiveBookingUrl() {
+  const saved = db && db.outreachConfig ? String(db.outreachConfig.bookingUrl || '').trim() : '';
+  const u = saved || OUTREACH_BOOKING_URL;
+  return /^https?:\/\/[^\s]+$/i.test(u) ? u : '';
+}
+// Build a new sales lead from checked fields (Add lead and CSV import).
+function makeProspect(fields, defaultPriority) {
+  const f = fields || {};
+  const pr = Number(f.priority);
+  return {
+    id: uid('pr'),
+    company: cleanStr(f.company, 120),
+    contact: cleanStr(f.contact, 80),
+    phone: cleanStr(f.phone, 40),
+    city: cleanStr(f.city, 80),
+    province: cleanStr(f.province, 40),
+    priority: [1, 2, 3].includes(pr) ? pr : (defaultPriority === 2 ? 2 : 3),
+    fitNote: cleanStr(f.fitNote, 300),
+    email: cleanStr(f.email, 120),
+    website: cleanStr(f.website, 200),
+    status: 'Not called',
+    notes: '',
+    calledOn: '',
+    emailedOn: '',
+    followUp: '',
+    autoFollowUps: 0,
+    lastAutoAt: '',
+    replyAt: '',
+    replyTag: '',
+    replySnippet: '',
+    replyDraft: '',
+    replySendText: '',
+    replyQueuedAt: '',
+    replySentAt: '',
+    wakeAt: '',
+    wakeDoneFor: '',
+    wakeSentAt: '',
+    emailBad: false,
+    subjectVariant: '',
+    seeded: false,
+    createdAt: nowIso(),
+  };
+}
+function phoneDigits(v) {
+  return String(v || '').replace(/\D/g, '');
+}
+// Small CSV reader for lead import: quoted fields, "" escapes, commas, and
+// newlines inside quotes. Returns rows of raw cell strings.
+function parseCsvRows(text) {
+  const s = String(text || '').replace(/^\uFEFF/, '');
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (s[i + 1] === '"') { field += '"'; i++; }
+        else inQuotes = false;
+      } else field += ch;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && s[i + 1] === '\n') i++;
+      row.push(field);
+      field = '';
+      rows.push(row);
+      row = [];
+    } else field += ch;
+  }
+  if (field.length || row.length) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
 }
 function widgetConfig(shop) {
   let color = String(shop.color || DEFAULT_COLOR);
@@ -1749,7 +1855,7 @@ async function assistReplyText(info) {
   const baseTag = outreach.classifyReply(message);
   const cfg = Object.assign({
     origin: BASE_URL || 'https://leadcatcher-hvac.onrender.com',
-    bookingUrl: OUTREACH_BOOKING_URL,
+    bookingUrl: effectiveBookingUrl(),
   }, SALES_SIGNOFF);
   const fallback = { tag: baseTag, draft: baseTag === 'opt-out' ? '' : outreach.buildReplyDraft(lead, baseTag, cfg), ai: false };
   if (!AI_KEY || baseTag === 'opt-out') return fallback;
@@ -1816,17 +1922,24 @@ async function assistReplyText(info) {
 
 // One run of the automatic follow-up worker (also used by /api/outreach/cron).
 async function runOutreachNow(dry) {
+  const oc = (db && db.outreachConfig) || {};
   const cfg = Object.assign({
     user: GMAIL_USER,
     pass: GMAIL_APP_PASSWORD,
     origin: BASE_URL || 'https://leadcatcher-hvac.onrender.com',
-    bookingUrl: OUTREACH_BOOKING_URL,
+    bookingUrl: effectiveBookingUrl(),
+    autoFirst: oc.autoFirst === true,
+    holdSends: oc.holdSends === true,
+    thirdFollowUp: oc.thirdFollowUp === true,
+    bouncePause: oc.bouncePause !== false,
+    dailyMax: oc.dailyMax || 25,
   }, SALES_SIGNOFF);
   const now = new Date();
   const summary = await outreach.runFollowUps({
     prospects: db.prospects,
     suppressions: db.suppressions,
     cfg: cfg,
+    history: Array.isArray(db.outreachLog) ? db.outreachLog : [],
     now: now,
     dryRun: !!dry,
     enforceWindow: !dry,
@@ -1843,6 +1956,8 @@ async function runOutreachNow(dry) {
     save: function () { saveDb(); },
   });
   if (!dry) {
+    const stepCount = (step) => summary.sent.filter((x) => x.step === step).length;
+    const firstError = (summary.errors[0] && summary.errors[0].error) || (summary.alertErrors[0] && summary.alertErrors[0].error) || '';
     db.outreach = {
       at: now.toISOString(),
       date: summary.date,
@@ -1857,6 +1972,14 @@ async function runOutreachNow(dry) {
       replies: summary.replies.length,
       optOuts: summary.optOuts.length,
       bounces: summary.bounces.length,
+      paused: summary.paused || '',
+      lastError: cleanStr(firstError, 240),
+      sentFirst: stepCount(0),
+      sentFollow1: stepCount(1),
+      sentFollow2: stepCount(2),
+      sentFollow3: stepCount(3),
+      sentReplies: stepCount('reply'),
+      sentWakeUps: stepCount('wake'),
     };
     saveDb();
   }
@@ -2339,13 +2462,15 @@ async function handler(req, res) {
           dashboardLock: !!DASH_KEY,
           baseUrl: BASE_URL,
           remoteStore: remoteEnabled(),
-          bookingUrl: OUTREACH_BOOKING_URL,
+          bookingUrl: effectiveBookingUrl(),
           outreach: {
             configured: !!(GMAIL_USER && GMAIL_APP_PASSWORD),
             cronKeySet: !!OUTREACH_CRON_KEY,
             last: db.outreach || null,
             lastWeekly: (db.outreachWeekly && db.outreachWeekly.lastDate) || '',
             watchAlertAt: (db.outreachWatch && db.outreachWatch.lastAlertAt) || '',
+            watchRunFor: (db.outreachWatch && db.outreachWatch.lastRunFor) || '',
+            settings: db.outreachConfig,
             history: Array.isArray(db.outreachLog) ? db.outreachLog.slice(-400) : [],
           },
         },
@@ -2683,6 +2808,34 @@ async function handler(req, res) {
 
     // ---------------- Sales leads (prospects) ----------------
 
+    // Dashboard settings for automatic sending: first emails, hold switch,
+    // daily limit, third follow-up, bounce pause, and the booking link.
+    if (pathname === '/api/outreach/settings' && method === 'POST') {
+      const body = parseJson(await readBody(req, 16 * 1024));
+      if (!body || typeof body !== 'object') return sendJson(res, 400, { error: 'Bad JSON' });
+      const next = Object.assign({}, db.outreachConfig);
+      if (body.bookingUrl !== undefined) {
+        const u = String(body.bookingUrl == null ? '' : body.bookingUrl).trim();
+        if (u.length > 300 || (u && !/^https?:\/\/[^\s]+$/i.test(u))) {
+          return sendJson(res, 400, { error: 'Booking link must start with http:// or https://' });
+        }
+        next.bookingUrl = u;
+      }
+      for (const k of ['autoFirst', 'holdSends', 'thirdFollowUp', 'bouncePause']) {
+        if (typeof body[k] === 'boolean') next[k] = body[k];
+      }
+      if (body.dailyMax !== undefined) {
+        const n = Number(body.dailyMax);
+        if (typeof body.dailyMax === 'boolean' || body.dailyMax === '' || body.dailyMax === null || !Number.isFinite(n) || n < 1 || n > 100 || Math.floor(n) !== n) {
+          return sendJson(res, 400, { error: 'Daily limit must be 1 to 100' });
+        }
+        next.dailyMax = n;
+      }
+      db.outreachConfig = next;
+      saveDb();
+      return sendJson(res, 200, { ok: true, settings: db.outreachConfig, bookingUrl: effectiveBookingUrl() });
+    }
+
     // Reply helper for the worker: tags a lead reply and writes a short
     // ready-to-edit answer. Uses the AI when it is on; otherwise a built-in
     // template. The worker still sends its alert when this call fails.
@@ -2693,13 +2846,16 @@ async function handler(req, res) {
     }
 
     // The watchdog saves the time of its last alert, so it sends at most one
-    // "worker did not run" email every 12 hours.
+    // alert email every 12 hours. runFor marks which worker run was alerted.
     if (pathname === '/api/outreach/watch-alert' && method === 'POST') {
       const body = parseJson(await readBody(req, 16 * 1024));
       if (!body) return sendJson(res, 400, { error: 'Bad JSON' });
-      db.outreachWatch = { lastAlertAt: cleanStr(body.at, 40) || nowIso() };
+      db.outreachWatch = {
+        lastAlertAt: cleanStr(body.at, 40) || nowIso(),
+        lastRunFor: cleanStr(body.runFor, 40),
+      };
       saveDb();
-      return sendJson(res, 200, { ok: true, watchAlertAt: db.outreachWatch.lastAlertAt });
+      return sendJson(res, 200, { ok: true, watchAlertAt: db.outreachWatch.lastAlertAt, watchRunFor: db.outreachWatch.lastRunFor });
     }
 
     // The scheduled runner (GitHub Actions) posts the summary of each run, so
@@ -2726,13 +2882,26 @@ async function handler(req, res) {
         replies: num(counts.replies),
         optOuts: num(counts.optOuts),
         bounces: num(counts.bounces),
+        paused: cleanStr(body.paused, 40),
+        lastError: cleanStr(body.error, 240),
+        sentFirst: num(counts.sent0),
+        sentFollow1: num(counts.sent1),
+        sentFollow2: num(counts.sent2),
+        sentFollow3: num(counts.sent3),
+        sentReplies: num(counts.approvedReplies),
+        sentWakeUps: num(counts.wakeUps),
       };
       if (!Array.isArray(db.outreachLog)) db.outreachLog = [];
       db.outreachLog.push({
         at: db.outreach.at,
         date: db.outreach.date || todayStr(),
+        sentTotal: num(body.sent),
+        sent0: num(counts.sent0),
         sent1: num(counts.sent1),
         sent2: num(counts.sent2),
+        sent3: num(counts.sent3),
+        approvedReplies: num(counts.approvedReplies),
+        wakeUps: num(counts.wakeUps),
         replies: num(counts.replies),
         optOuts: num(counts.optOuts),
         bounces: num(counts.bounces),
@@ -2753,36 +2922,115 @@ async function handler(req, res) {
       if (!body || !cleanStr(body.company, 120)) return sendJson(res, 400, { error: 'Company name is required' });
       const newEmail = cleanStr(body.email, 120);
       if (newEmail && !isEmail(newEmail)) return sendJson(res, 400, { error: 'Email address looks wrong' });
-      const p = {
-        id: uid('pr'),
-        company: cleanStr(body.company, 120),
-        contact: cleanStr(body.contact, 80),
-        phone: cleanStr(body.phone, 40),
-        city: cleanStr(body.city, 80),
-        province: cleanStr(body.province, 40),
-        priority: [1, 2, 3].includes(Number(body.priority)) ? Number(body.priority) : 3,
-        fitNote: cleanStr(body.fitNote, 300),
-        email: newEmail,
-        website: cleanStr(body.website, 200),
-        status: 'Not called',
-        notes: '',
-        calledOn: '',
-        emailedOn: '',
-        followUp: '',
-        autoFollowUps: 0,
-        lastAutoAt: '',
-        replyAt: '',
-        replyTag: '',
-        replySnippet: '',
-        replyDraft: '',
-        emailBad: false,
-        subjectVariant: outreach.nextSubjectVariant(db.prospects),
-        seeded: false,
-        createdAt: nowIso(),
-      };
+      const p = makeProspect(body, 3);
       db.prospects.push(p);
       saveDb();
       return sendJson(res, 200, { prospect: publicProspect(p) });
+    }
+
+    // Bulk lead import from a CSV file. The dashboard reads the file and posts
+    // the text here. Each new lead starts as "Not called"; duplicates and bad
+    // rows are skipped with a reason.
+    if (pathname === '/api/prospects/import' && method === 'POST') {
+      let rawCsvBody = '';
+      try {
+        rawCsvBody = await readBody(req, 512 * 1024);
+      } catch (e) {
+        return sendJson(res, 400, { error: 'CSV is too large. Import up to 200 rows at a time.' });
+      }
+      const body = parseJson(rawCsvBody);
+      if (!body || typeof body !== 'object') return sendJson(res, 400, { error: 'Bad JSON' });
+      if (typeof body.csv !== 'string' || !body.csv.trim()) return sendJson(res, 400, { error: 'Choose a CSV file with a header row.' });
+      if (body.csv.length > 300000) return sendJson(res, 400, { error: 'CSV is too large. Import up to 200 rows at a time.' });
+      const rows = parseCsvRows(body.csv);
+      const isBlankRow = (r) => !r || r.every((c) => !String(c == null ? '' : c).trim());
+      const headerIdx = rows.findIndex((r) => !isBlankRow(r));
+      if (headerIdx < 0) return sendJson(res, 400, { error: 'CSV needs a header row with a Company column.' });
+      const HEADER_FIELDS = {
+        company: ['company', 'company name', 'business', 'shop'],
+        contact: ['contact', 'contact name', 'owner', 'owner name', 'name'],
+        phone: ['phone', 'phone number', 'telephone'],
+        email: ['email', 'e-mail'],
+        city: ['city'],
+        province: ['province', 'state'],
+        priority: ['priority'],
+        website: ['website', 'url', 'web'],
+        fitNote: ['fitnote', 'fit note', 'fit_note', 'why they are a good fit', 'note', 'notes'],
+      };
+      const colFor = {};
+      rows[headerIdx].forEach((h, idx) => {
+        const key = String(h == null ? '' : h).trim().toLowerCase().replace(/\s+/g, ' ');
+        for (const field of Object.keys(HEADER_FIELDS)) {
+          if (colFor[field] === undefined && HEADER_FIELDS[field].includes(key)) colFor[field] = idx;
+        }
+      });
+      if (colFor.company === undefined) return sendJson(res, 400, { error: 'CSV needs a header row with a Company column.' });
+      const dataRows = [];
+      for (let i = headerIdx + 1; i < rows.length; i++) {
+        if (isBlankRow(rows[i])) continue;
+        dataRows.push({ row: i + 1, cells: rows[i] });
+      }
+      if (!dataRows.length) return sendJson(res, 400, { error: 'CSV has no lead rows.' });
+      if (dataRows.length > 200) return sendJson(res, 400, { error: 'Too many rows. Import up to 200 rows at a time.' });
+      const seenEmails = new Set(db.prospects.map((x) => String(x.email || '').trim().toLowerCase()).filter(Boolean));
+      const seenPhones = new Set(db.prospects.map((x) => phoneDigits(x.phone)).filter((d) => d.length >= 7));
+      const seenCompanies = new Set(db.prospects.map((x) => String(x.company || '').trim().toLowerCase()).filter(Boolean));
+      const added = [];
+      const skipped = [];
+      for (const item of dataRows) {
+        const cell = (field) => {
+          const idx = colFor[field];
+          return idx === undefined ? '' : String(item.cells[idx] == null ? '' : item.cells[idx]).trim();
+        };
+        const company = cleanStr(cell('company'), 120);
+        const email = cleanStr(cell('email'), 120);
+        const phone = cleanStr(cell('phone'), 40);
+        if (!company) {
+          skipped.push({ row: item.row, company: '', reason: 'no company' });
+          continue;
+        }
+        if (email && !isEmail(email)) {
+          skipped.push({ row: item.row, company: company, reason: 'bad email' });
+          continue;
+        }
+        const eKey = email.toLowerCase();
+        const pKey = phoneDigits(phone);
+        const cKey = company.toLowerCase();
+        if (eKey && isSuppressed(eKey)) {
+          skipped.push({ row: item.row, company: company, reason: 'on do-not-email list' });
+          continue;
+        }
+        if ((eKey && seenEmails.has(eKey)) || (pKey.length >= 7 && seenPhones.has(pKey)) || seenCompanies.has(cKey)) {
+          skipped.push({ row: item.row, company: company, reason: 'duplicate' });
+          continue;
+        }
+        const p = makeProspect({
+          company: company,
+          contact: cell('contact'),
+          phone: phone,
+          email: email,
+          city: cell('city'),
+          province: cell('province'),
+          priority: cell('priority'),
+          website: cell('website'),
+          fitNote: cell('fitNote'),
+        }, 2);
+        added.push(p);
+        if (eKey) seenEmails.add(eKey);
+        if (pKey.length >= 7) seenPhones.add(pKey);
+        seenCompanies.add(cKey);
+      }
+      if (added.length) {
+        db.prospects.push(...added);
+        saveDb();
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        added: added.length,
+        skipped: skipped.slice(0, 200),
+        total: db.prospects.length,
+        prospects: added.map(publicProspect),
+      });
     }
 
     const prospectMatch = pathname.match(/^\/api\/prospects\/([^/]+)$/);
@@ -2802,6 +3050,28 @@ async function handler(req, res) {
         const wantEmail = newEmail !== null ? newEmail : p.email;
         if (wantStatus === 'Emailed' && isSuppressed(wantEmail)) {
           return sendJson(res, 400, { error: 'This email address is on the do-not-email list. Use a new address first.' });
+        }
+        let newWakeAt = null;
+        if (body.wakeAt !== undefined) {
+          const w = String(body.wakeAt == null ? '' : body.wakeAt).trim();
+          if (w && !/^\d{4}-\d{2}-\d{2}$/.test(w)) return sendJson(res, 400, { error: 'Bad wake-up date' });
+          newWakeAt = w;
+        }
+        let newWakeDoneFor = null;
+        if (body.wakeDoneFor !== undefined) {
+          const w = String(body.wakeDoneFor == null ? '' : body.wakeDoneFor).trim();
+          if (w && !/^\d{4}-\d{2}-\d{2}$/.test(w)) return sendJson(res, 400, { error: 'Bad wake-up date' });
+          newWakeDoneFor = w;
+        }
+        // A queued reply is an outgoing email. Check it before saving.
+        if (body.replyQueuedAt !== undefined && String(body.replyQueuedAt || '').trim() !== '') {
+          const finalText = body.replySendText !== undefined ? cleanStr(body.replySendText, 3000) : p.replySendText;
+          if (!isEmail(wantEmail)) return sendJson(res, 400, { error: 'Cannot queue this reply: the lead needs a valid email address.' });
+          if (isSuppressed(wantEmail)) return sendJson(res, 400, { error: 'Cannot queue this reply: this email address is on the do-not-email list.' });
+          if (['Do not call', 'Bad email', 'No'].includes(wantStatus)) {
+            return sendJson(res, 400, { error: 'Cannot queue this reply: this lead is marked ' + wantStatus + '.' });
+          }
+          if (!finalText) return sendJson(res, 400, { error: 'Cannot queue this reply: the reply text is empty.' });
         }
         if (body.status !== undefined) p.status = body.status;
         if (body.company !== undefined) {
@@ -2833,6 +3103,12 @@ async function handler(req, res) {
         }
         if (body.replySnippet !== undefined) p.replySnippet = cleanStr(body.replySnippet, 500);
         if (body.replyDraft !== undefined) p.replyDraft = cleanStr(body.replyDraft, 1200);
+        if (body.replySendText !== undefined) p.replySendText = cleanStr(body.replySendText, 3000);
+        if (body.replyQueuedAt !== undefined) p.replyQueuedAt = cleanStr(body.replyQueuedAt, 40);
+        if (body.replySentAt !== undefined) p.replySentAt = cleanStr(body.replySentAt, 40);
+        if (newWakeAt !== null) p.wakeAt = newWakeAt;
+        if (newWakeDoneFor !== null) p.wakeDoneFor = newWakeDoneFor;
+        if (body.wakeSentAt !== undefined) p.wakeSentAt = cleanStr(body.wakeSentAt, 40);
         if (body.emailBad !== undefined) p.emailBad = body.emailBad === true;
         if (body.subjectVariant !== undefined && ['A', 'B'].includes(body.subjectVariant)) p.subjectVariant = body.subjectVariant;
         // A lead that asks to stop or has a bad email goes on the permanent
@@ -2843,6 +3119,17 @@ async function handler(req, res) {
           addSuppression(p.email, p.company, 'bounced');
         }
         if (p.status === 'Emailed') p.emailBad = false;
+        // Safety: a lead that asked to stop or has a bad address never keeps
+        // a queued reply or a wake-up date.
+        if (p.status === 'Do not call' || p.status === 'Bad email') {
+          p.replyQueuedAt = '';
+          p.wakeAt = '';
+        }
+        // Assign the balanced subject version the first time a lead is emailed
+        // (the test counts only leads that got an email).
+        if (p.status === 'Emailed' && /^\d{4}-\d{2}-\d{2}$/.test(String(p.emailedOn || '')) && !p.subjectVariant) {
+          p.subjectVariant = outreach.nextSubjectVariant(db.prospects.filter((x) => x.id !== p.id));
+        }
         p.updatedAt = nowIso();
         saveDb();
         return sendJson(res, 200, { prospect: publicProspect(p) });

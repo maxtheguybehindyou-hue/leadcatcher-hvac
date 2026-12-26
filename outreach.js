@@ -14,21 +14,25 @@
  * Delivery failure notices (bounces) mark the lead as "Bad email" and stop
  * its follow-ups.
  *
- * Then the worker looks for leads that are still "Emailed" and whose follow-up
- * date is today or earlier in Pacific time. For each lead it:
- *   1. sends the follow-up email that the dashboard shows (follow-up 1, then
- *      follow-up 2 a week later),
- *   2. writes a note on the lead and sets the next follow-up date.
+ * Then, on weekdays between 8:00 and 17:00 Pacific time, the worker sends
+ * (in this order): approved replies queued in the dashboard, due wake-up
+ * emails for "not now" leads, due follow-ups (1, then 2, and 3 when it is
+ * turned on), and first emails for "Not called" leads when automatic first
+ * emails are on. A hold switch, daily limit (default 25) and bounce-rate
+ * pause stop outbound mail. Out-of-office auto-replies never count as replies.
  *
- * It runs only on weekdays between 8:00 and 17:00 Pacific time and sends at
- * most 12 emails per run. All side effects go through the callbacks given by
- * the server, so the logic can also run as a dry run (list only).
+ * It sends at most 12 emails per run. All side effects go through the
+ * callbacks given by the server, so the logic can also run as a dry run
+ * (list only).
  */
 
 // Pacific time. Los Angeles and Vancouver, BC use the same clock: PST (UTC-8)
 // in winter and PDT (UTC-7) in summer, with the same switch dates.
 const TZ = process.env.OUTREACH_TZ || 'America/Los_Angeles';
 const MAX_PER_RUN = 12;
+const DEFAULT_DAILY_MAX = 25;
+const BOUNCE_RATE_LIMIT = 0.05;
+const BOUNCE_MIN = 2;
 const NOTES_MAX = 600;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -183,14 +187,15 @@ function subjectLeader(prospects, minPerVariant) {
 }
 
 // Subject version for the next lead. Use the leader when there is one.
-// Otherwise use the version with fewer leads, so both versions stay even.
+// Otherwise use the version with fewer emailed leads, so both versions stay even.
+// Only leads with an emailedOn date count: un-emailed leads are not in the test yet.
 function nextSubjectVariant(prospects, minPerVariant) {
   const leader = subjectLeader(prospects, minPerVariant);
   if (leader) return leader;
   let a = 0;
   let b = 0;
   for (const p of Array.isArray(prospects) ? prospects : []) {
-    if (!p) continue;
+    if (!p || !/^\d{4}-\d{2}-\d{2}$/.test(String(p.emailedOn || ''))) continue;
     const v = String(p.subjectVariant || '').trim().toUpperCase();
     if (v === 'A') a++;
     else if (v === 'B') b++;
@@ -201,6 +206,19 @@ function nextSubjectVariant(prospects, minPerVariant) {
 }
 
 // ---------------------------------------------------------------- email text
+
+// Sign-off lines shared by the sales emails. Same text as appendSignoff() in
+// public/app.js (name, email · phone, address, opt-out line).
+function signoffLines(cfg) {
+  const c = cfg || {};
+  const lines = [];
+  lines.push(c.name || 'Max Bouchard');
+  const bits = [c.email, c.phone].filter(Boolean);
+  if (bits.length) lines.push(bits.join(' \u00b7 '));
+  lines.push(c.address || '');
+  lines.push('Do not want more emails? Reply "stop" and I will not email you again.');
+  return lines;
+}
 
 // Same text as followUpEmailFor() in public/app.js.
 function buildFollowUp(p, step, cfg) {
@@ -215,25 +233,82 @@ function buildFollowUp(p, step, cfg) {
     lines.push('Most HVAC shops lose jobs to voicemail. The caller does not leave a message. They just call the next shop. LeadCatcher sends them a text in under a minute, so the job stays with ' + withDot(p.company));
     lines.push('');
     lines.push('Want one of the first three spots? Reply "yes" and I will set it up.' + (origin ? ' Or try the 2-minute demo: ' + origin + '/phone' : ''));
-  } else {
+  } else if (step === 2) {
     lines.push('Last note from me about missed calls at ' + withDot(p.company));
     lines.push('');
     lines.push('The first three shops get setup for $199 (normal $400), then $249 a month. Try it for 14 days. If you do not like it, I refund the setup fee.');
     lines.push('');
     lines.push('Want a spot? Reply "yes" and I will set it up.');
+  } else {
+    const company = String(p.company || 'your shop').trim().replace(/[.!?]+$/, '');
+    lines.push('Should I close the file on missed calls at ' + company + '?');
+    lines.push('');
+    lines.push('If now is not the time, reply "no" and I will stop. If you want to see how LeadCatcher catches missed calls, reply "yes" and I will set it up.');
   }
   const book = bookingLine(cfg);
   if (book) { lines.push(''); lines.push(book); }
   if (cfg.phone) { lines.push(''); lines.push('Any questions? Text me at ' + cfg.phone + '.'); }
   lines.push('');
-  lines.push(cfg.name || 'Max Bouchard');
-  const bits = [cfg.email, cfg.phone].filter(Boolean);
-  if (bits.length) lines.push(bits.join(' \u00b7 '));
-  lines.push(cfg.address || '');
-  lines.push('Do not want more emails? Reply "stop" and I will not email you again.');
+  for (const line of signoffLines(cfg)) lines.push(line);
   return {
     to: String(p.email || '').trim(),
     subject: followUpSubjectFor(p),
+    body: lines.join('\n'),
+  };
+}
+
+// First sales email. Same text as outreachEmailFor() in public/app.js.
+function buildFirstEmail(p, cfg, variant) {
+  const c = cfg || {};
+  const lead = p || {};
+  const first = firstContactName(lead.contact);
+  const origin = c.origin || '';
+  const rawFit = String(lead.fitNote || '').trim();
+  const fit = rawFit && !/[.!?]$/.test(rawFit) ? rawFit + '.' : rawFit;
+  const company = String(lead.company || '').trim();
+  const city = String(lead.city || '').trim();
+  const lines = [];
+  lines.push('Hi ' + (first || 'there') + ',');
+  lines.push('');
+  lines.push('I came across ' + company + (city ? ' in ' + city : '') + '.' + (fit ? ' I saw on your website: ' + fit : ''));
+  lines.push('');
+  lines.push('When a call goes to voicemail, most people do not leave a message. They call the next shop. I help HVAC shops catch those customers with LeadCatcher. I give your shop a LeadCatcher number for customers to call. It rings your phone first. If you miss the call, the caller gets a text in under a minute. The AI can also answer the call and send you the problem, name, and address. You install nothing. Any phone works, even an iPhone.');
+  lines.push('');
+  lines.push('Want one of the first three spots? Reply "yes" and I will set it up.' + (origin ? ' Or try the 2-minute demo: ' + origin + '/phone' : ''));
+  const book = bookingLine(c);
+  if (book) { lines.push(''); lines.push(book); }
+  if (c.phone) { lines.push(''); lines.push('Any questions? Text me at ' + c.phone + '.'); }
+  lines.push('');
+  lines.push('$199 setup for the first three shops (normal $400), then $249 a month. 14-day refund if you do not like it.');
+  lines.push('');
+  for (const line of signoffLines(c)) lines.push(line);
+  return {
+    to: String(lead.email || '').trim(),
+    subject: subjectFor(lead, variant),
+    body: lines.join('\n'),
+  };
+}
+
+// Short check-in for a lead that replied "not now" and has a wake-up date.
+function buildWakeUp(p, cfg) {
+  const c = cfg || {};
+  const lead = p || {};
+  const first = firstContactName(lead.contact);
+  const origin = c.origin || '';
+  const lines = [];
+  lines.push('Hi ' + (first || 'there') + ',');
+  lines.push('');
+  lines.push('Just checking back, as you asked. Is now a better time to see how LeadCatcher can catch missed calls at ' + withDot(lead.company));
+  lines.push('');
+  lines.push('Want one of the first three spots? Reply "yes" and I will set it up.' + (origin ? ' Or try the 2-minute demo: ' + origin + '/phone' : ''));
+  const book = bookingLine(c);
+  if (book) { lines.push(''); lines.push(book); }
+  if (c.phone) { lines.push(''); lines.push('Any questions? Text me at ' + c.phone + '.'); }
+  lines.push('');
+  for (const line of signoffLines(c)) lines.push(line);
+  return {
+    to: String(lead.email || '').trim(),
+    subject: followUpSubjectFor(lead),
     body: lines.join('\n'),
   };
 }
@@ -388,7 +463,7 @@ function rateText(n, d) {
 }
 
 function emptyWeek() {
-  return { sent1: 0, sent2: 0, replies: 0, optOuts: 0, bounces: 0, errors: 0, tags: { interested: 0, question: 0, other: 0, 'not now': 0, 'opt-out': 0 } };
+  return { sent1: 0, sent2: 0, sent3: 0, approvedReplies: 0, wakeUps: 0, replies: 0, optOuts: 0, bounces: 0, errors: 0, tags: { interested: 0, question: 0, other: 0, 'not now': 0, 'opt-out': 0 } };
 }
 
 function sumHistory(history, fromDate, toDate) {
@@ -400,6 +475,9 @@ function sumHistory(history, fromDate, toDate) {
     if (toDate && d > toDate) continue;
     out.sent1 += Math.max(0, Number(e.sent1) || 0);
     out.sent2 += Math.max(0, Number(e.sent2) || 0);
+    out.sent3 += Math.max(0, Number(e.sent3) || 0);
+    out.approvedReplies += Math.max(0, Number(e.approvedReplies) || 0);
+    out.wakeUps += Math.max(0, Number(e.wakeUps) || 0);
     out.replies += Math.max(0, Number(e.replies) || 0);
     out.optOuts += Math.max(0, Number(e.optOuts) || 0);
     out.bounces += Math.max(0, Number(e.bounces) || 0);
@@ -410,17 +488,18 @@ function sumHistory(history, fromDate, toDate) {
   return out;
 }
 
-// All-time reply rate by step. Step 0 is the first email (sent by hand),
-// step 1 is follow-up 1, step 2 is follow-up 2.
+// All-time reply rate by step. Step 0 is the first email, step 1 is
+// follow-up 1, step 2 is follow-up 2, step 3 is follow-up 3.
 function replyStats(prospects) {
-  const out = { emailed: 0, sent1: 0, sent2: 0, replies: { 0: 0, 1: 0, 2: 0 } };
+  const out = { emailed: 0, sent1: 0, sent2: 0, sent3: 0, replies: { 0: 0, 1: 0, 2: 0, 3: 0 } };
   for (const p of Array.isArray(prospects) ? prospects : []) {
     if (!p || !/^\d{4}-\d{2}-\d{2}$/.test(String(p.emailedOn || ''))) continue;
     out.emailed++;
     const n = Math.max(0, Number(p.autoFollowUps) || 0);
     if (n >= 1) out.sent1++;
     if (n >= 2) out.sent2++;
-    if (isReplied(p)) out.replies[Math.min(2, n)]++;
+    if (n >= 3) out.sent3++;
+    if (isReplied(p)) out.replies[Math.min(3, n)]++;
   }
   return out;
 }
@@ -451,7 +530,19 @@ function buildWeeklyReport(opts) {
   const rs = replyStats(prospects);
   const st = subjectStats(prospects);
   const leader = subjectLeader(prospects);
-  const totalSent = firstThisWeek + week.sent1 + week.sent2;
+  // Demos booked and customers won (status YES). This week uses updatedAt.
+  const demos = { week: 0, total: 0 };
+  const wins = { week: 0, total: 0 };
+  for (const p of prospects) {
+    if (!p) continue;
+    const status = String(p.status || '');
+    if (status !== 'Demo booked' && status !== 'YES') continue;
+    const bucket = status === 'YES' ? wins : demos;
+    bucket.total++;
+    const when = String(p.updatedAt || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(when) && when >= from && when <= today) bucket.week++;
+  }
+  const totalSent = firstThisWeek + week.sent1 + week.sent2 + week.sent3 + week.approvedReplies + week.wakeUps;
   const subject = 'LeadCatcher outreach week: ' + totalSent + ' emails, ' + week.replies + ' replies';
   const lines = [];
   lines.push('LeadCatcher outreach week (' + from + ' to ' + today + ')');
@@ -460,9 +551,14 @@ function buildWeeklyReport(opts) {
   lines.push('- First emails: ' + firstThisWeek);
   lines.push('- Follow-up 1: ' + week.sent1);
   lines.push('- Follow-up 2: ' + week.sent2);
+  lines.push('- Follow-up 3: ' + week.sent3);
+  if (week.approvedReplies) lines.push('- Approved replies: ' + week.approvedReplies);
+  if (week.wakeUps) lines.push('- Wake-up emails: ' + week.wakeUps);
   const tagBits = REPLY_TAGS.filter((t) => (week.tags[t] || 0) > 0).map((t) => week.tags[t] + ' ' + tagLabel(t).toLowerCase());
   lines.push('');
   lines.push('Replies this week: ' + week.replies + (tagBits.length ? ' (' + tagBits.join(', ') + ')' : ''));
+  lines.push('Demos booked: ' + demos.week + ' this week (' + demos.total + ' total)');
+  lines.push('Customers (YES): ' + wins.week + ' this week (' + wins.total + ' total)');
   lines.push('Opt-outs: ' + week.optOuts);
   lines.push('Bad emails (bounces): ' + week.bounces);
   lines.push('Errors: ' + week.errors);
@@ -471,6 +567,7 @@ function buildWeeklyReport(opts) {
   lines.push('- First email: ' + rs.replies[0] + ' of ' + rs.emailed + ' (' + rateText(rs.replies[0], rs.emailed) + ')');
   lines.push('- Follow-up 1: ' + rs.replies[1] + ' of ' + rs.sent1 + ' (' + rateText(rs.replies[1], rs.sent1) + ')');
   lines.push('- Follow-up 2: ' + rs.replies[2] + ' of ' + rs.sent2 + ' (' + rateText(rs.replies[2], rs.sent2) + ')');
+  lines.push('- Follow-up 3: ' + rs.replies[3] + ' of ' + rs.sent3 + ' (' + rateText(rs.replies[3], rs.sent3) + ')');
   lines.push('');
   lines.push('Subject test (all time):');
   lines.push('- A "Missed calls at ...": ' + st.A.sent + ' sent, ' + st.A.replies + ' replied (' + rateText(st.A.replies, st.A.sent) + ')');
@@ -481,7 +578,7 @@ function buildWeeklyReport(opts) {
   return {
     subject: subject,
     body: lines.join('\n'),
-    data: { from: from, to: today, firstThisWeek: firstThisWeek, week: week, stats: rs, subjectStats: st, leader: leader },
+    data: { from: from, to: today, firstThisWeek: firstThisWeek, week: week, stats: rs, subjectStats: st, leader: leader, demos: demos, wins: wins },
   };
 }
 
@@ -509,25 +606,86 @@ function isBlockedLead(p, blocked) {
   return false;
 }
 
-function isDue(p, today, blocked) {
+function isDue(p, today, blocked, thirdEnabled) {
   if (!p || p.status !== 'Emailed') return false;
   if (isBlockedLead(p, blocked)) return false;
   if (!EMAIL_RE.test(String(p.email || '').trim())) return false;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.followUp || ''))) return false;
   if (p.followUp > today) return false;
-  return (Number(p.autoFollowUps) || 0) < 2;
+  const maxSteps = thirdEnabled === true ? 3 : 2;
+  return (Number(p.autoFollowUps) || 0) < maxSteps;
+}
+
+// True when a "not now" lead was sent a wake-up email and may reply to it.
+function isWokenWaiting(p) {
+  if (!p) return false;
+  const done = String(p.wakeDoneFor || '');
+  return /^\d{4}-\d{2}-\d{2}$/.test(done) && done === String(p.wakeAt || '');
 }
 
 // True when the worker should check the inbox for a reply from this lead:
 // we emailed the lead, the address is good, and no reply is on record yet.
-// This also covers leads after follow-up 2, so late replies still alert.
+// This also covers leads after follow-up 2, so late replies still alert, and
+// leads that were sent a wake-up email after a "not now" reply.
 function isWatched(p, blocked) {
   if (!p || p.status !== 'Emailed') return false;
   if (isBlockedLead(p, blocked)) return false;
   if (!EMAIL_RE.test(String(p.email || '').trim())) return false;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.emailedOn || ''))) return false;
-  if (hasReplyRecord(p)) return false;
+  if (hasReplyRecord(p) && !isWokenWaiting(p)) return false;
   return true;
+}
+
+// Sends recorded for one history entry. New entries carry sentTotal; older
+// entries only have sent1 and sent2.
+function entrySent(e) {
+  if (!e || typeof e !== 'object') return 0;
+  if (e.sentTotal !== undefined && e.sentTotal !== null && Number.isFinite(Number(e.sentTotal))) {
+    return Math.max(0, Number(e.sentTotal));
+  }
+  const keys = ['sent0', 'sent1', 'sent2', 'sent3', 'approvedReplies', 'wakeUps'];
+  let has = false;
+  let sum = 0;
+  for (const k of keys) {
+    if (e[k] !== undefined && e[k] !== null) {
+      has = true;
+      sum += Math.max(0, Number(e[k]) || 0);
+    }
+  }
+  if (has) return sum;
+  return Math.max(0, Number(e.sent1) || 0) + Math.max(0, Number(e.sent2) || 0);
+}
+
+// Total outbound sends recorded for one local date.
+function dailySent(history, date) {
+  let total = 0;
+  for (const e of Array.isArray(history) ? history : []) {
+    if (!e || typeof e !== 'object') continue;
+    if (String(e.date || '') !== String(date || '')) continue;
+    total += entrySent(e);
+  }
+  return total;
+}
+
+// Bounce rate over the last 14 days (including today). extraBounces are the
+// bounces found in this run. Pause when there are at least 2 bounces and the
+// rate is 5% or more.
+function bounceStatus(history, today, extraBounces) {
+  const from = addDays(today, -13);
+  let sends = 0;
+  let bounces = Math.max(0, Number(extraBounces) || 0);
+  if (from) {
+    for (const e of Array.isArray(history) ? history : []) {
+      if (!e || typeof e !== 'object') continue;
+      const d = String(e.date || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d < from || d > today) continue;
+      sends += entrySent(e);
+      bounces += Math.max(0, Number(e.bounces) || 0);
+    }
+  }
+  const rate = sends > 0 ? bounces / sends : (bounces > 0 ? 1 : 0);
+  const paused = bounces >= BOUNCE_MIN && (sends === 0 || rate >= BOUNCE_RATE_LIMIT);
+  return { paused: paused, sends: sends, bounces: bounces, rate: rate };
 }
 
 async function runFollowUps(opts) {
@@ -539,6 +697,7 @@ async function runFollowUps(opts) {
   const local = localNow(now);
   const summary = {
     ok: true,
+    paused: '',
     at: now.toISOString(),
     date: local.date,
     hour: local.hour,
@@ -556,6 +715,7 @@ async function runFollowUps(opts) {
     alertErrors: [],
     deferred: 0,
   };
+  const thirdOn = cfg.thirdFollowUp === true;
 
   const describe = (p) => ({
     id: p.id,
@@ -565,7 +725,7 @@ async function runFollowUps(opts) {
     followUp: p.followUp,
   });
 
-  const dueNow = () => prospects.filter((p) => isDue(p, local.date, blocked));
+  const dueNow = () => prospects.filter((p) => isDue(p, local.date, blocked, thirdOn));
 
   if (o.dryRun) {
     const due = dueNow();
@@ -626,6 +786,7 @@ async function runFollowUps(opts) {
 
   const emailOf = (p) => String((p && p.email) || '').trim();
   const sinceFor = (p) => {
+    if (isWokenWaiting(p)) return addDays(p.wakeDoneFor, -1);
     if (p.replyAt) {
       const rd = String(p.replyAt).slice(0, 10);
       if (/^\d{4}-\d{2}-\d{2}$/.test(rd)) return addDays(rd, -1);
@@ -671,9 +832,11 @@ async function runFollowUps(opts) {
   const handled = new Set();
   let saveFailed = false;
 
+  // Text of real messages only. Out-of-office and other automatic replies are skipped.
   function messageTexts(messages) {
     return (Array.isArray(messages) ? messages : [])
-      .map((m) => String((m && (m.text || m.body || m.snippet)) || '').trim())
+      .filter((m) => !(m && typeof m === 'object' && m.autoReply === true))
+      .map((m) => String((m && typeof m === 'object' ? (m.text || m.body || m.snippet) : m) || '').trim())
       .filter(Boolean);
   }
 
@@ -705,10 +868,12 @@ async function runFollowUps(opts) {
     const replyAt = now.toISOString();
     const snippet = cleanSnippet(newestClean, 500);
     const step = (Number(p.autoFollowUps) || 0) + 1;
+    const wasWoken = isWokenWaiting(p);
     const prev = {
       notes: p.notes, followUp: p.followUp, status: p.status,
       replyAt: p.replyAt, replyTag: p.replyTag, replySnippet: p.replySnippet, replyDraft: p.replyDraft,
       lastAutoAt: p.lastAutoAt, updatedAt: p.updatedAt,
+      wakeAt: p.wakeAt, wakeDoneFor: p.wakeDoneFor, wakeSentAt: p.wakeSentAt,
     };
     try {
       if (isOptOut) {
@@ -727,6 +892,12 @@ async function runFollowUps(opts) {
       p.replyDraft = isOptOut ? '' : draft;
       p.lastAutoAt = replyAt;
       p.updatedAt = replyAt;
+      // A reply to a wake-up email closes that wake-up cycle.
+      if (wasWoken) {
+        p.wakeAt = '';
+        p.wakeDoneFor = '';
+        p.wakeSentAt = '';
+      }
       await save(p);
       summary.replies.push({ id: p.id, company: p.company, tag: tag });
       pendingAlerts.push(p);
@@ -755,7 +926,8 @@ async function runFollowUps(opts) {
     const watched = inboxTargets.filter((p) => isWatched(p, blocked) && !handled.has(p.id));
     for (const p of watched) {
       const msgs = byEmail.get(emailOf(p).toLowerCase());
-      if (!msgs || !msgs.length) continue;
+      // Auto-replies (out of office) are not real replies.
+      if (!msgs || !msgs.length || !messageTexts(msgs).length) continue;
       const ok = await saveReplyOrOptOut(p, false, msgs);
       if (!ok) break;
     }
@@ -833,63 +1005,221 @@ async function runFollowUps(opts) {
 
   const due = dueNow();
   summary.due = due.length;
-  let attempts = 0;
 
-  for (const p of due) {
-    if (summary.sent.length >= max) {
-      summary.deferred = due.length - attempts;
+  const history = Array.isArray(o.history) ? o.history : (Array.isArray(cfg.history) ? cfg.history : []);
+
+  // Hold for review: stop all outbound mail. Replies and opt-outs above still update.
+  if (cfg.holdSends === true) {
+    summary.paused = 'hold';
+    summary.message = 'Paused: hold for review is on.';
+    summary.deferred = due.length;
+    return summary;
+  }
+
+  // High bounce rate: stop outbound mail so the list can be checked.
+  if (cfg.bouncePause !== false) {
+    const bs = bounceStatus(history, local.date, summary.bounces.length);
+    if (bs.paused) {
+      summary.paused = 'bounces';
+      summary.message = ('Paused: high bounce rate in the last 14 days (' + bs.bounces + ' bounces of ' + bs.sends + ' sends). Check email addresses, then turn off bounce pause or lower bounces.').slice(0, 200);
+      summary.deferred = due.length;
+      return summary;
+    }
+  }
+
+  // Daily limit counts every outbound mail the worker sent today (all steps).
+  const rawDaily = Number(cfg.dailyMax);
+  const dailyMax = Number.isFinite(rawDaily) ? Math.max(1, Math.min(100, Math.round(rawDaily))) : DEFAULT_DAILY_MAX;
+  const sentToday = dailySent(history, local.date);
+  const remaining = Math.max(0, dailyMax - sentToday);
+  if (remaining <= 0) {
+    summary.message = 'Daily send limit reached (' + dailyMax + ').';
+    summary.deferred = due.length;
+    return summary;
+  }
+  const limit = Math.min(max, remaining);
+  const budgetLeft = () => summary.sent.length < limit;
+
+  const unsubHeaders = EMAIL_RE.test(String(cfg.user || '').trim())
+    ? { 'List-Unsubscribe': '<mailto:' + String(cfg.user).trim() + '?subject=unsubscribe>' }
+    : null;
+  async function sendSalesMail(mail) {
+    const opts = {
+      user: cfg.user,
+      pass: cfg.pass,
+      fromName: cfg.name || '',
+      to: mail.to,
+      subject: mail.subject,
+      body: mail.body,
+    };
+    if (unsubHeaders) opts.headers = unsubHeaders;
+    return sendMail(opts);
+  }
+  let pauseNext = false;
+  let outboundStopped = false;
+  async function waitTurn() {
+    if (!pauseNext || o.delayMs === 0) return;
+    const base = Number.isFinite(Number(o.delayMs)) ? Number(o.delayMs) : 2000;
+    await sleep(base + Math.floor(Math.random() * 2000));
+  }
+  function noteError(p, err) {
+    summary.errors.push({
+      id: p.id,
+      company: p.company,
+      error: String(err && err.message ? err.message : err).slice(0, 200),
+    });
+    outboundStopped = true;
+  }
+
+  // 1) Approved replies queued by the owner in the Replies tab.
+  const queued = prospects.filter((p) => p && !['Do not call', 'Bad email', 'No'].includes(p.status) && p.replyTag !== 'opt-out' &&
+    String(p.replyQueuedAt || '').trim() && String(p.replySendText || '').trim() &&
+    EMAIL_RE.test(emailOf(p)) && !isBlockedLead(p, blocked));
+  for (const p of queued) {
+    if (outboundStopped || !budgetLeft()) break;
+    const prev = {
+      notes: p.notes, replyQueuedAt: p.replyQueuedAt, replySentAt: p.replySentAt,
+      lastAutoAt: p.lastAutoAt, updatedAt: p.updatedAt,
+    };
+    try {
+      await waitTurn();
+      await sendSalesMail({ to: emailOf(p), subject: 'Re: ' + subjectFor(p), body: String(p.replySendText).trim() });
+      pauseNext = true;
+      p.replyQueuedAt = '';
+      p.replySentAt = now.toISOString();
+      p.lastAutoAt = now.toISOString();
+      p.updatedAt = now.toISOString();
+      p.notes = appendNote(p.notes, 'Approved reply sent ' + local.date + ' (auto).', NOTES_MAX);
+      await save(p);
+      summary.sent.push({ id: p.id, company: p.company, to: emailOf(p), step: 'reply' });
+    } catch (err) {
+      Object.assign(p, prev);
+      noteError(p, err);
       break;
     }
-    attempts++;
-    const step = (Number(p.autoFollowUps) || 0) + 1;
+  }
+
+  // 2) Wake-up emails for "not now" leads whose date has come.
+  const waking = prospects.filter((p) => p && p.status === 'Emailed' && p.replyTag !== 'opt-out' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(String(p.wakeAt || '')) && p.wakeAt <= local.date && p.wakeDoneFor !== p.wakeAt &&
+    EMAIL_RE.test(emailOf(p)) && !isBlockedLead(p, blocked) && !summary.sent.some((s) => s.id === p.id));
+  for (const p of waking) {
+    if (outboundStopped || !budgetLeft()) break;
+    const prev = {
+      notes: p.notes, wakeAt: p.wakeAt, wakeDoneFor: p.wakeDoneFor, wakeSentAt: p.wakeSentAt,
+      lastAutoAt: p.lastAutoAt, updatedAt: p.updatedAt,
+    };
     try {
+      await waitTurn();
+      const mail = buildWakeUp(p, cfg);
+      await sendSalesMail(mail);
+      pauseNext = true;
+      p.wakeDoneFor = p.wakeAt;
+      p.wakeSentAt = now.toISOString();
+      p.lastAutoAt = now.toISOString();
+      p.updatedAt = now.toISOString();
+      p.notes = appendNote(p.notes, 'Wake-up email sent ' + local.date + ' (auto).', NOTES_MAX);
+      await save(p);
+      summary.sent.push({ id: p.id, company: p.company, to: mail.to, step: 'wake' });
+    } catch (err) {
+      Object.assign(p, prev);
+      noteError(p, err);
+      break;
+    }
+  }
+
+  // 3) Follow-ups that are due (follow-up 1, 2, and 3 when it is turned on).
+  for (const p of due) {
+    if (outboundStopped || !budgetLeft()) break;
+    const step = (Number(p.autoFollowUps) || 0) + 1;
+    const prev = {
+      notes: p.notes, followUp: p.followUp, autoFollowUps: p.autoFollowUps,
+      lastAutoAt: p.lastAutoAt, updatedAt: p.updatedAt,
+    };
+    try {
+      await waitTurn();
       const mail = buildFollowUp(p, step, cfg);
-      await sendMail({
-        user: cfg.user,
-        pass: cfg.pass,
-        fromName: cfg.name || '',
-        to: mail.to,
-        subject: mail.subject,
-        body: mail.body,
-      });
+      await sendSalesMail(mail);
+      pauseNext = true;
       let line;
       if (step === 1) {
         const next = addDays(local.date, 7);
         p.followUp = next;
         p.autoFollowUps = 1;
         line = 'Follow-up 1 sent ' + local.date + ' (auto). Next follow-up ' + next + '.';
+      } else if (step === 2) {
+        p.autoFollowUps = 2;
+        if (thirdOn) {
+          const next = addDays(local.date, 7);
+          p.followUp = next;
+          line = 'Follow-up 2 sent ' + local.date + ' (auto). Next follow-up ' + next + '.';
+        } else {
+          p.followUp = '';
+          line = 'Follow-up 2 sent ' + local.date + ' (auto). Follow-ups done.';
+        }
       } else {
         p.followUp = '';
-        p.autoFollowUps = 2;
-        line = 'Follow-up 2 sent ' + local.date + ' (auto). Follow-ups done.';
+        p.autoFollowUps = 3;
+        line = 'Follow-up 3 sent ' + local.date + ' (auto). Follow-ups done.';
       }
       p.notes = appendNote(p.notes, line, NOTES_MAX);
       p.lastAutoAt = now.toISOString();
       p.updatedAt = now.toISOString();
       await save(p);
       summary.sent.push({ id: p.id, company: p.company, to: mail.to, step: step });
-      if (summary.sent.length < max && attempts < due.length && o.delayMs !== 0) {
-        const base = Number.isFinite(Number(o.delayMs)) ? Number(o.delayMs) : 2000;
-        await sleep(base + Math.floor(Math.random() * 2000));
-      }
     } catch (err) {
       // Stop the run on an error (sign-in, connection, inbox check) so we do
       // not hammer the mail server or send in the wrong state.
-      summary.errors.push({
-        id: p.id,
-        company: p.company,
-        error: String(err && err.message ? err.message : err).slice(0, 200),
-      });
-      summary.deferred = due.length - attempts;
+      Object.assign(p, prev);
+      noteError(p, err);
       break;
     }
   }
+
+  // 4) First emails (only when automatic first emails are on).
+  if (!outboundStopped && cfg.autoFirst === true) {
+    const firsts = prospects.filter((p) => p && p.status === 'Not called' &&
+      EMAIL_RE.test(emailOf(p)) && !isBlockedLead(p, blocked) && !isReplied(p));
+    for (const p of firsts) {
+      if (outboundStopped || !budgetLeft()) break;
+      const variant = nextSubjectVariant(prospects, 5);
+      const prev = {
+        notes: p.notes, status: p.status, emailedOn: p.emailedOn, followUp: p.followUp,
+        autoFollowUps: p.autoFollowUps, subjectVariant: p.subjectVariant,
+        lastAutoAt: p.lastAutoAt, updatedAt: p.updatedAt,
+      };
+      try {
+        await waitTurn();
+        const mail = buildFirstEmail(p, cfg, variant);
+        await sendSalesMail(mail);
+        pauseNext = true;
+        const next = addDays(local.date, 2);
+        p.subjectVariant = variant;
+        p.status = 'Emailed';
+        p.emailedOn = local.date;
+        p.followUp = next;
+        p.autoFollowUps = 0;
+        p.lastAutoAt = now.toISOString();
+        p.updatedAt = now.toISOString();
+        p.notes = appendNote(p.notes, 'First email sent ' + local.date + ' (auto). Follow-up ' + next + '.', NOTES_MAX);
+        await save(p);
+        summary.sent.push({ id: p.id, company: p.company, to: mail.to, step: 0 });
+      } catch (err) {
+        Object.assign(p, prev);
+        noteError(p, err);
+        break;
+      }
+    }
+  }
+
+  summary.deferred = dueNow().length;
   return summary;
 }
 
 module.exports = {
   TZ: TZ,
   MAX_PER_RUN: MAX_PER_RUN,
+  DEFAULT_DAILY_MAX: DEFAULT_DAILY_MAX,
   REPLY_TAGS: REPLY_TAGS,
   localNow: localNow,
   isSendWindow: isSendWindow,
@@ -910,6 +1240,9 @@ module.exports = {
   subjectLeader: subjectLeader,
   nextSubjectVariant: nextSubjectVariant,
   buildFollowUp: buildFollowUp,
+  buildFirstEmail: buildFirstEmail,
+  buildWakeUp: buildWakeUp,
+  signoffLines: signoffLines,
   stripQuoted: stripQuoted,
   isOptOutText: isOptOutText,
   classifyReply: classifyReply,
@@ -923,5 +1256,8 @@ module.exports = {
   blockedSet: blockedSet,
   isDue: isDue,
   isWatched: isWatched,
+  isWokenWaiting: isWokenWaiting,
+  dailySent: dailySent,
+  bounceStatus: bounceStatus,
   runFollowUps: runFollowUps,
 };

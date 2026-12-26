@@ -62,6 +62,13 @@ async function saveProspect(p) {
     replySnippet: p.replySnippet,
     replyDraft: p.replyDraft,
     emailBad: p.emailBad === true,
+    emailedOn: p.emailedOn,
+    subjectVariant: p.subjectVariant,
+    replyQueuedAt: p.replyQueuedAt || '',
+    replySentAt: p.replySentAt || '',
+    wakeAt: p.wakeAt || '',
+    wakeDoneFor: p.wakeDoneFor || '',
+    wakeSentAt: p.wakeSentAt || '',
   };
   let lastErr;
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -92,10 +99,23 @@ async function main() {
   const prospects = Array.isArray(state.prospects) ? state.prospects : [];
   const suppressions = Array.isArray(state.suppressions) ? state.suppressions : [];
   const ocfg = (state.config && state.config.outreach) || {};
+  const settings = ocfg.settings && typeof ocfg.settings === 'object' ? ocfg.settings : {};
+  // Settings come from the dashboard (saved in the app). If the app has no
+  // settings yet, keep first emails off so a deploy gap cannot send twice.
+  const runCfg = Object.assign({}, CFG, {
+    bookingUrl: settings.bookingUrl || CFG.bookingUrl,
+    autoFirst: settings.autoFirst === true,
+    holdSends: settings.holdSends === true,
+    thirdFollowUp: settings.thirdFollowUp === true,
+    bouncePause: settings.bouncePause !== false,
+    dailyMax: settings.dailyMax || outreach.DEFAULT_DAILY_MAX,
+  });
+  const history = Array.isArray(ocfg.history) ? ocfg.history : [];
   const summary = await outreach.runFollowUps({
     prospects: prospects,
     suppressions: suppressions,
-    cfg: CFG,
+    cfg: runCfg,
+    history: history,
     now: new Date(),
     sendMail: mailer.sendMail,
     fetchMessages: function (items) {
@@ -136,14 +156,23 @@ async function main() {
   }
 
   const counts = {
+    sent0: summary.sent.filter((s) => s.step === 0).length,
     sent1: summary.sent.filter((s) => s.step === 1).length,
     sent2: summary.sent.filter((s) => s.step === 2).length,
+    sent3: summary.sent.filter((s) => s.step === 3).length,
+    approvedReplies: summary.sent.filter((s) => s.step === 'reply').length,
+    wakeUps: summary.sent.filter((s) => s.step === 'wake').length,
     replies: summary.replies.length,
     optOuts: summary.optOuts.length,
     bounces: summary.bounces.length,
     tags: tagCounts(summary.replies),
   };
   const errorCount = summary.errors.length + summary.alertErrors.length + (weeklyError ? 1 : 0);
+  let firstError = '';
+  if (summary.errors.length) firstError = summary.errors[0].error || '';
+  else if (summary.alertErrors.length) firstError = summary.alertErrors[0].error || '';
+  else if (weeklyError) firstError = 'Weekly report: ' + weeklyError;
+  firstError = String(firstError).slice(0, 240);
 
   try {
     await appFetch('/api/outreach/result', 'POST', {
@@ -156,6 +185,8 @@ async function main() {
       skipped: summary.skipped.length,
       errors: errorCount,
       counts: counts,
+      paused: summary.paused || '',
+      error: firstError,
       deferred: summary.deferred,
       message: summary.message || '',
       weeklyDate: weeklyDate,
@@ -182,6 +213,8 @@ async function main() {
     alertErrors: summary.alertErrors.map((e) => ({ id: e.id, error: e.error })),
     weekly: weeklyError ? 'error: ' + weeklyError : (weeklyDate ? 'sent ' + weeklyDate : 'not due'),
     deferred: summary.deferred,
+    paused: summary.paused || undefined,
+    counts: counts,
     message: summary.message || undefined,
   }));
   if (errorCount) process.exitCode = 1;
