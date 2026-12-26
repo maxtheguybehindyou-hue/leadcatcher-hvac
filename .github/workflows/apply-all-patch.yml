@@ -1,0 +1,28 @@
+name: Temp apply outreach upgrade patch
+
+on:
+  push:
+    branches: [deploy-all-1226]
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.event.head_commit.message == 'Temp deploy workflow for outreach upgrades'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: deploy-all-1226
+      - name: Apply patch and push
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 2 --retry-delay 2 --max-time 60 -o /tmp/patch.diff https://paste.c-net.org/ElliotParadox || curl -fsS --retry 2 --retry-delay 2 --max-time 60 -A "LeadCatcher Deploy" -o /tmp/patch.diff https://dpaste.com/HYXKKYGEP.txt
+          echo "4d267c0aa718aefbb988657172b559326d95c7ea13dfd30c7d6f4ed074e2c852  /tmp/patch.diff" | sha256sum -c -
+          git config user.name "LeadCatcher Deploy"
+          git config user.email "leadcatcher-deploy@users.noreply.github.com"
+          git apply --whitespace=nowarn /tmp/patch.diff
+          git add -A
+          git commit -m "Add reply inbox, opt-out stop list, bounces, watchdog, weekly report, and subject test"
+          git push origin HEAD:deploy-all-1226

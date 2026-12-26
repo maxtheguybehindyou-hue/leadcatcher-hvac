@@ -32,4 +32,7 @@ jobs:
           DASHBOARD_KEY: ${{ secrets.DASHBOARD_KEY }}
           GMAIL_USER: bigspider235@gmail.com
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          # Optional repo variables (Settings > Secrets and variables > Actions > Variables):
+          ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
+          BOOKING_URL: ${{ vars.BOOKING_URL }}
         run: node outreach-cron.js

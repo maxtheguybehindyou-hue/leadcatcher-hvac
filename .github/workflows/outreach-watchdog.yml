@@ -1,0 +1,32 @@
+name: LeadCatcher worker check
+
+# Runs every two hours. Looks at the last worker run saved in the app and
+# emails the owner when the hourly worker has been quiet for more than 150
+# minutes. Sends at most one alert every 12 hours.
+
+on:
+  schedule:
+    - cron: '37 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: outreach-watchdog
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the worker
+        env:
+          APP_URL: https://leadcatcher-hvac.onrender.com
+          DASHBOARD_KEY: ${{ secrets.DASHBOARD_KEY }}
+          GMAIL_USER: bigspider235@gmail.com
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}
+        run: node outreach-watchdog.js
