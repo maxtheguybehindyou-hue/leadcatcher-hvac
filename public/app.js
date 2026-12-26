@@ -21,7 +21,10 @@
       salesSignoff.address = String(savedSignoff.address || '');
     }
   } catch (e) {}
-  var PROSPECT_STATUSES = ['Not called', 'No answer', 'Callback', 'Demo booked', 'Emailed', 'YES', 'No', 'Do not call'];
+  var PROSPECT_STATUSES = ['Not called', 'No answer', 'Callback', 'Demo booked', 'Emailed', 'YES', 'No', 'Do not call', 'Bad email'];
+  var REPLY_TAGS = ['interested', 'question', 'other', 'not now', 'opt-out'];
+  var REPLY_LABELS = { interested: 'Interested', question: 'Question', other: 'Reply', 'not now': 'Not now', 'opt-out': 'Opt out' };
+  var REPLY_RANK = { interested: 0, question: 1, other: 2, 'not now': 3, 'opt-out': 4 };
   var keepShopId = null;
   var attachNote = null;
   var keepDocPickKind = null;
@@ -158,6 +161,7 @@
     renderDemoSelect();
     renderFormAddons();
     renderProspects();
+    renderReplies();
     renderBilling();
     renderAddons();
     if (keepShopId) renderKeep();
@@ -1037,6 +1041,24 @@
     return s && !/[.!?]$/.test(s) ? s + '.' : s;
   }
 
+  function subjectVariantOf(p) {
+    return String((p && p.subjectVariant) || '').toUpperCase() === 'B' ? 'B' : 'A';
+  }
+
+  // Same subject lines as subjectFor() in outreach.js.
+  function subjectForProspect(p) {
+    var company = String((p && p.company) || '').trim() || 'your shop';
+    return (subjectVariantOf(p) === 'B' ? 'Question about missed calls at ' : 'Missed calls at ') + company;
+  }
+
+  function bookingUrlValue() {
+    return String((state.config && state.config.bookingUrl) || '').trim();
+  }
+
+  function isRepliedProspect(p) {
+    return !!(p && (p.replyAt || p.replyTag || String(p.notes || '').indexOf('found a message from') !== -1));
+  }
+
   function followUpEmailFor(p, step) {
     var origin = (typeof location !== 'undefined' && /^https?:/.test(location.protocol)) ? location.origin : '';
     var first = firstContactName(p);
@@ -1056,13 +1078,15 @@
       lines.push('');
       lines.push('Want a spot? Reply "yes" and I will set it up.');
     }
+    var book = bookingUrlValue();
+    if (book) { lines.push(''); lines.push('Or pick a time for a 15-minute call here: ' + book); }
     var textLine = textMeLine();
     if (textLine) { lines.push(''); lines.push(textLine); }
     lines.push('');
     appendSignoff(lines);
     return {
       to: String(p.email || '').trim(),
-      subject: 'Re: Missed calls at ' + p.company,
+      subject: 'Re: ' + subjectForProspect(p),
       body: lines.join('\n'),
     };
   }
@@ -1080,6 +1104,8 @@
     lines.push('When a call goes to voicemail, most people do not leave a message. They call the next shop. I help HVAC shops catch those customers with LeadCatcher. I give your shop a LeadCatcher number for customers to call. It rings your phone first. If you miss the call, the caller gets a text in under a minute. The AI can also answer the call and send you the problem, name, and address. You install nothing. Any phone works, even an iPhone.');
     lines.push('');
     lines.push('Want one of the first three spots? Reply "yes" and I will set it up.' + (origin ? ' Or try the 2-minute demo: ' + origin + '/phone' : ''));
+    var book = bookingUrlValue();
+    if (book) { lines.push(''); lines.push('Or pick a time for a 15-minute call here: ' + book); }
     var textLine = textMeLine();
     if (textLine) { lines.push(''); lines.push(textLine); }
     lines.push('');
@@ -1088,7 +1114,7 @@
     appendSignoff(lines);
     return {
       to: String(p.email || '').trim(),
-      subject: 'Missed calls at ' + p.company,
+      subject: subjectForProspect(p),
       body: lines.join('\n'),
     };
   }
@@ -1101,9 +1127,12 @@
 
   function outreachHtml(p) {
     var status = p.status || 'Not called';
-    if (status === 'Do not call' || status === 'No') {
+    if (status === 'Do not call' || status === 'No' || status === 'Bad email' || p.suppressed) {
+      var why = (status === 'Do not call' || status === 'No' || status === 'Bad email')
+        ? 'This lead is marked ' + status + '. Do not email this lead.'
+        : 'This email address is on the do-not-email list. Do not email this lead again.';
       return '<div class="script-head"><h4>Outreach email</h4></div>' +
-        '<p class="outreach-warn">This lead is marked ' + esc(status) + '. Do not email this lead.</p>';
+        '<p class="outreach-warn">' + esc(why) + '</p>';
     }
     if (!String(p.email || '').trim()) {
       return '<div class="script-head"><h4>Outreach email</h4></div>' +
@@ -1173,7 +1202,118 @@
     return (state.prospects || []).find(function (p) { return p.id === selectedProspectId; });
   }
 
+  function renderWorkerStatus() {
+    var box = $('workerStatus');
+    if (!box) return;
+    var ocfg = (state.config && state.config.outreach) || {};
+    var last = ocfg.last;
+    if (!last || !last.at) {
+      box.hidden = false;
+      box.className = 'worker-status stale';
+      box.innerHTML = '<span class="dot"></span><span>The hourly worker has no run on record yet.</span>';
+      return;
+    }
+    var t = new Date(last.at).getTime();
+    var ageMin = t ? Math.max(0, Math.floor((Date.now() - t) / 60000)) : 0;
+    var stale = ageMin > 150;
+    var when = t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : last.at;
+    var bits = ['Worker last ran: ' + when + ' (' + timeAgo(last.at) + ')'];
+    bits.push('Sent: ' + (Number(last.sent) || 0));
+    bits.push('Replies: ' + (Number(last.replies) || 0));
+    if (Number(last.errors) > 0) bits.push('Errors: ' + last.errors);
+    if (ocfg.watchAlertAt) bits.push('Last run alert: ' + timeAgo(ocfg.watchAlertAt));
+    box.hidden = false;
+    box.className = 'worker-status' + (stale || Number(last.errors) > 0 ? ' stale' : '');
+    box.innerHTML = '<span class="dot"></span><span>' + esc(bits.join(' · ')) + '</span>' +
+      (stale ? '<span class="badge warn">Check the worker</span>' : '');
+  }
+
+  function subjectStatsLocal() {
+    var out = { A: { sent: 0, replies: 0 }, B: { sent: 0, replies: 0 } };
+    (state.prospects || []).forEach(function (p) {
+      if (!p || !/^\d{4}-\d{2}-\d{2}$/.test(String(p.emailedOn || ''))) return;
+      var v = subjectVariantOf(p);
+      out[v].sent++;
+      if (isRepliedProspect(p) && p.replyTag !== 'opt-out') out[v].replies++;
+    });
+    return out;
+  }
+
+  function renderSubjectTest() {
+    var box = $('subjectTest');
+    if (!box) return;
+    var st = subjectStatsLocal();
+    if (!st.A.sent && !st.B.sent) { box.hidden = true; return; }
+    var leader = '';
+    if (st.A.sent >= 5 && st.B.sent >= 5) {
+      var ra = st.A.replies / st.A.sent;
+      var rb = st.B.replies / st.B.sent;
+      if (rb > ra) leader = 'B';
+      else if (ra > rb) leader = 'A';
+    }
+    function rate(x) { return x.sent ? Math.round(x.replies / x.sent * 100) + '%' : '0%'; }
+    var leadTxt = leader
+      ? 'Version ' + leader + ' leads. New leads get version ' + leader + '.'
+      : ((st.A.sent < 5 || st.B.sent < 5)
+        ? 'Too early to tell. Each version needs at least 5 sends. New leads get the version with fewer sends.'
+        : 'Tie. New leads get the version with fewer sends.');
+    box.hidden = false;
+    box.innerHTML = '<strong>Subject line test</strong>' +
+      '<div class="subj-line">A "Missed calls at ...": ' + st.A.sent + ' sent, ' + st.A.replies + ' replies (' + rate(st.A) + ')</div>' +
+      '<div class="subj-line">B "Question about missed calls at ...": ' + st.B.sent + ' sent, ' + st.B.replies + ' replies (' + rate(st.B) + ')</div>' +
+      '<div class="subj-line muted small">' + esc(leadTxt) + '</div>';
+  }
+
+  function repliedList() {
+    return (state.prospects || []).filter(isRepliedProspect).sort(function (a, b) {
+      var ra = REPLY_RANK[a.replyTag] != null ? REPLY_RANK[a.replyTag] : 2;
+      var rb = REPLY_RANK[b.replyTag] != null ? REPLY_RANK[b.replyTag] : 2;
+      if (ra !== rb) return ra - rb;
+      return String(b.replyAt || '').localeCompare(String(a.replyAt || '')) || String(a.company || '').localeCompare(String(b.company || ''));
+    });
+  }
+
+  function renderReplies() {
+    var box = $('repliesList');
+    if (!box) return;
+    var list = repliedList();
+    var tab = document.querySelector('.tab[data-tab="replies"]');
+    if (tab) tab.textContent = list.length ? 'Replies (' + list.length + ')' : 'Replies';
+    if (!list.length) {
+      box.innerHTML = '<p class="reply-empty">No replies yet. When a lead replies, the worker stops its follow-ups and shows the reply here with a ready-to-edit answer.</p>';
+      return;
+    }
+    box.innerHTML = list.map(function (p) {
+      var tag = p.replyTag || '';
+      var label = REPLY_LABELS[tag] || 'Reply';
+      var cls = tag === 'interested' ? 'ok' : tag === 'question' ? 'info' : (tag === 'opt-out' || tag === 'not now') ? 'danger' : 'warn';
+      var when = p.replyAt ? new Date(p.replyAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+      var draft = p.replyDraft || '';
+      var mailto = mailtoFor(p.email || '', 'Re: ' + subjectForProspect(p), draft);
+      var gmail = 'https://mail.google.com/mail/u/0/#search/from%3A' + encodeURIComponent(p.email || '');
+      return '<article class="reply-card" data-reply="' + esc(p.id) + '">' +
+        '<div class="reply-head"><h3>' + esc(p.company || 'Lead') + '</h3><span class="badge ' + cls + '">' + esc(label) + '</span>' + (when ? '<span class="muted small">' + esc(when) + '</span>' : '') + '</div>' +
+        '<p class="reply-meta">' + (p.contact ? esc(p.contact) + ' · ' : '') +
+          (p.email ? '<a class="tel-link" href="' + esc(mailtoFor(p.email, '', '')) + '">' + esc(p.email) + '</a>' : '') +
+          (p.phone ? ' · <a class="tel-link" href="' + esc(telHref(p.phone)) + '">' + esc(p.phone) + '</a>' : '') + '</p>' +
+        (p.replySnippet ? '<blockquote class="reply-snippet">' + esc(p.replySnippet) + '</blockquote>' : '') +
+        (tag === 'opt-out'
+          ? '<p class="muted small" style="margin-top:8px">This lead asked you to stop. The address is on the do-not-email list. The worker will not email this lead again.</p>'
+          : '<label class="outreach-field" style="margin-top:10px">Suggested answer (edit before you send)' +
+            '<textarea class="reply-draft" id="replyDraft-' + esc(p.id) + '" rows="' + Math.min(12, Math.max(4, draft.split('\n').length + 1)) + '">' + esc(draft) + '</textarea></label>') +
+        '<div class="reply-actions">' +
+          (tag !== 'opt-out' && draft ? '<button class="btn small" type="button" data-copy-reply="' + esc(p.id) + '">Copy answer</button>' : '') +
+          (tag !== 'opt-out' && draft && p.email ? '<a class="btn ghost small" href="' + esc(mailto) + '">Open in email app</a>' : '') +
+          (p.email ? '<a class="btn ghost small" href="' + esc(gmail) + '" target="_blank" rel="noopener">Read in Gmail</a>' : '') +
+          '<button class="btn ghost small" type="button" data-open-lead="' + esc(p.id) + '">Open lead</button>' +
+        '</div>' +
+      '</article>';
+    }).join('');
+  }
+
   function renderProspects() {
+    renderWorkerStatus();
+    renderSubjectTest();
     var ranked = rankProspects();
     $('salesName').value = salesName;
     if (!ranked.length) {
@@ -1184,7 +1324,7 @@
     if (!selectedProspectId || !ranked.some(function (p) { return p.id === selectedProspectId; })) selectedProspectId = ranked[0].id;
     $('prospectList').innerHTML = ranked.map(function (p, i) {
       var status = p.status || 'Not called';
-      var stCls = status === 'YES' ? 'ok' : status === 'Do not call' || status === 'No' ? 'danger' : (status === 'Callback' || status === 'Demo booked' || status === 'Emailed') ? 'info' : '';
+      var stCls = status === 'YES' ? 'ok' : (status === 'Do not call' || status === 'No' || status === 'Bad email') ? 'danger' : (status === 'Callback' || status === 'Demo booked' || status === 'Emailed') ? 'info' : '';
       return '<div class="prospect-row' + (p.id === selectedProspectId ? ' active' : '') + '" data-prospect="' + esc(p.id) + '">' +
         '<span class="rank' + (i < 3 ? ' top' : '') + '">' + (i + 1) + '</span>' +
         '<span class="who">' +
@@ -1193,6 +1333,7 @@
         '</span>' +
         '<span class="score">' + esc(p.score) + '<small>fit score</small></span>' +
         (status !== 'Not called' ? '<span class="badge ' + stCls + '">' + esc(status) + '</span>' : '') +
+        (p.suppressed && status !== 'Do not call' && status !== 'Bad email' ? '<span class="badge danger">Do not email</span>' : '') +
       '</div>';
     }).join('');
     renderProspectDetail();
@@ -1212,7 +1353,7 @@
     }).join('');
     var tel = telHref(p.phone);
     box.innerHTML =
-      '<div class="row"><span class="badge info">Rank ' + rank + ' of ' + ranked.length + '</span><span class="badge">Fit score ' + esc(p.score) + '</span><span class="badge">Priority ' + esc(p.priority) + '</span>' + (p.emailedOn ? '<span class="badge info">Emailed ' + esc(p.emailedOn) + '</span>' : '') + '</div>' +
+      '<div class="row"><span class="badge info">Rank ' + rank + ' of ' + ranked.length + '</span><span class="badge">Fit score ' + esc(p.score) + '</span><span class="badge">Priority ' + esc(p.priority) + '</span>' + (p.emailedOn ? '<span class="badge info">Emailed ' + esc(p.emailedOn) + '</span>' : '') + (p.suppressed ? '<span class="badge danger">Do not email</span>' : '') + '</div>' +
       '<h3>' + esc(p.company) + '</h3>' +
       '<p class="muted small">' + (p.contact ? 'Contact: ' + esc(p.contact) + ' · ' : '') + (tel ? '<a class="tel-link" href="' + esc(tel) + '">' + esc(p.phone) + '</a>' : 'No phone') + (p.website ? ' · <a class="tel-link" href="' + esc(p.website) + '" target="_blank" rel="noopener">Website</a>' : '') + '</p>' +
       '<div class="detail-grid">' +
@@ -1265,6 +1406,24 @@
     if (!row) return;
     selectedProspectId = row.getAttribute('data-prospect');
     renderProspects();
+  });
+
+  $('repliesList').addEventListener('click', function (e) {
+    var copyBtn = e.target.closest('[data-copy-reply]');
+    if (copyBtn) {
+      var id = copyBtn.getAttribute('data-copy-reply');
+      var ta = document.getElementById('replyDraft-' + id);
+      var text = ta ? ta.value : '';
+      if (!text) { toast('No draft to copy'); return; }
+      copyText(text).then(function () { toast('Answer copied: paste it into your email'); }).catch(function () { toast('Copy failed'); });
+      return;
+    }
+    var openBtn = e.target.closest('[data-open-lead]');
+    if (openBtn) {
+      selectedProspectId = openBtn.getAttribute('data-open-lead');
+      switchTab('prospects');
+      renderProspects();
+    }
   });
 
   $('prospectDetail').addEventListener('input', function (e) {
@@ -1562,7 +1721,7 @@
       p.hidden = p.id !== 'tab-' + name;
     });
     if (name === 'demo') renderDemoSelect();
-    if (name === 'leads') fetchState();
+    if (name === 'leads' || name === 'replies') fetchState();
   }
 
   $('tabs').addEventListener('click', function (e) {

@@ -25,6 +25,7 @@
     <nav class="tabs" id="tabs">
       <button class="tab active" data-tab="leads" type="button">Leads</button>
       <button class="tab" data-tab="prospects" type="button">Sales leads</button>
+      <button class="tab" data-tab="replies" type="button">Replies</button>
       <button class="tab" data-tab="shops" type="button">Shops</button>
       <button class="tab" data-tab="billing" type="button">Billing</button>
       <button class="tab" data-tab="demo" type="button">Live demo</button>
@@ -63,6 +64,8 @@
             <p class="muted">The best-fit shops show at the top. Click a lead to see its details, its call script, a ready email, and follow-up emails. Names, numbers, and email addresses come from each company's public website. Call the business line, or send the email from your own email account.</p>
           </div>
         </div>
+        <div id="workerStatus" class="worker-status" hidden></div>
+        <div id="subjectTest" class="subject-test" hidden></div>
         <details class="signoff" id="signoffBox">
           <summary><strong>Your sign-off for scripts and emails</strong> <span class="muted small">Your name, phone, email, and mailing address. Sales emails must include them.</span></summary>
           <div class="form-grid signoff-grid">
@@ -93,6 +96,18 @@
           <div class="form-actions span-2"><button class="btn" type="submit">Add sales lead</button></div>
         </form>
       </details>
+    </section>
+
+    <section id="tab-replies" class="tab-panel" hidden>
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Lead replies</h2>
+            <p class="muted">Replies from sales leads, warm leads first. Each reply stopped the automatic follow-ups. Edit the draft and send it from your own email, or answer in Gmail.</p>
+          </div>
+        </div>
+        <div id="repliesList" class="replies-list"></div>
+      </div>
     </section>
 
     <section id="tab-billing" class="tab-panel" hidden>

@@ -3,10 +3,16 @@
 /*
  * Automatic follow-up worker for sales leads.
  *
- * Every run the worker checks the Gmail inbox for every lead that can still
- * get an automatic follow-up. When it finds a message from a lead, it stops
- * the follow-ups for that lead, writes a note, and sends a short alert email
- * to the owner. This check also runs outside the send window.
+ * Every run (also outside the send window) the worker checks the Gmail inbox
+ * for every lead it emailed. For each reply it:
+ *   - stops the automatic follow-ups for that lead,
+ *   - writes a note and saves the reply, the tag, and a ready-to-edit draft,
+ *   - sends a short alert email to the owner (warm leads first).
+ *
+ * It also scans those messages for opt-out words ("stop", "unsubscribe",
+ * "remove me"). An opt-out puts the address on the do-not-email list for good.
+ * Delivery failure notices (bounces) mark the lead as "Bad email" and stop
+ * its follow-ups.
  *
  * Then the worker looks for leads that are still "Emailed" and whose follow-up
  * date is today or earlier in Pacific time. For each lead it:
@@ -25,6 +31,17 @@ const TZ = process.env.OUTREACH_TZ || 'America/Los_Angeles';
 const MAX_PER_RUN = 12;
 const NOTES_MAX = 600;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Reply tags, in the order the owner should answer them.
+const REPLY_TAGS = ['interested', 'question', 'other', 'not now', 'opt-out'];
+const REPLY_TAG_SET = new Set(REPLY_TAGS);
+const TAG_LABELS = { interested: 'Interested', question: 'Question', other: 'Reply', 'not now': 'Not now', 'opt-out': 'Opt out' };
+const TAG_RANK = { interested: 0, question: 1, other: 2, 'not now': 3, 'opt-out': 4 };
+const REPLY_MARK = 'found a message from';
+
+// Two first-email subject lines for the subject test.
+const SUBJECT_A = 'Missed calls at ';
+const SUBJECT_B = 'Question about missed calls at ';
 
 function localNow(now) {
   const d = now instanceof Date ? now : new Date(now);
@@ -48,8 +65,17 @@ function isSendWindow(local) {
 function addDays(dateStr, n) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ''));
   if (!m) return '';
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + n));
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + Number(n)));
   return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
+}
+
+function daysBetween(fromDate, toDate) {
+  const a = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(fromDate || ''));
+  const b = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(toDate || ''));
+  if (!a || !b) return NaN;
+  const ta = Date.UTC(Number(a[1]), Number(a[2]) - 1, Number(a[3]));
+  const tb = Date.UTC(Number(b[1]), Number(b[2]) - 1, Number(b[3]));
+  return Math.round((tb - ta) / 86400000);
 }
 
 function firstContactName(contact) {
@@ -73,6 +99,109 @@ function appendNote(note, line, max) {
   return n.slice(0, room).trimEnd() + ' ' + text;
 }
 
+function bookingUrl(cfg) {
+  const u = String((cfg && cfg.bookingUrl) || '').trim();
+  return /^https?:\/\/[^\s]+$/i.test(u) ? u : '';
+}
+
+// Short line that lets a lead pick a call time. Empty when no booking link is set.
+function bookingLine(cfg) {
+  const u = bookingUrl(cfg);
+  return u ? 'Or pick a time for a 15-minute call here: ' + u : '';
+}
+
+function normTag(tag) {
+  const t = String(tag || '').trim().toLowerCase();
+  return REPLY_TAG_SET.has(t) ? t : 'other';
+}
+
+function isReplyTag(tag) {
+  return REPLY_TAG_SET.has(String(tag || '').trim().toLowerCase());
+}
+
+function tagLabel(tag) {
+  return TAG_LABELS[normTag(tag)] || 'Reply';
+}
+
+function tagRank(tag) {
+  const t = String(tag || '').trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(TAG_RANK, t) ? TAG_RANK[t] : TAG_RANK.other;
+}
+
+// True when the lead has a reply on record (new fields or an old note).
+function isReplied(p) {
+  if (!p) return false;
+  if (p.replyAt || p.replyTag) return true;
+  return String(p.notes || '').indexOf(REPLY_MARK) !== -1;
+}
+
+function hasReplyRecord(p) {
+  return isReplied(p);
+}
+
+// ---------------------------------------------------------------- subject test
+
+function normVariant(v) {
+  return String(v || '').trim().toUpperCase() === 'B' ? 'B' : 'A';
+}
+
+// First-email subject for a lead (version A or B).
+function subjectFor(p, variant) {
+  const v = normVariant(variant || (p && p.subjectVariant));
+  const company = String((p && p.company) || '').trim() || 'your shop';
+  return (v === 'B' ? SUBJECT_B : SUBJECT_A) + company;
+}
+
+// Follow-up subject keeps the thread of the first email.
+function followUpSubjectFor(p) {
+  return 'Re: ' + subjectFor(p);
+}
+
+// Sent and replies for each subject version. Opt-outs do not count as replies here.
+function subjectStats(prospects) {
+  const out = { A: { sent: 0, replies: 0, rate: 0 }, B: { sent: 0, replies: 0, rate: 0 } };
+  for (const p of Array.isArray(prospects) ? prospects : []) {
+    if (!p || !/^\d{4}-\d{2}-\d{2}$/.test(String(p.emailedOn || ''))) continue;
+    const v = normVariant(p.subjectVariant);
+    out[v].sent++;
+    if (isReplied(p) && normTag(p.replyTag) !== 'opt-out' && p.replyTag !== 'opt-out') out[v].replies++;
+  }
+  for (const v of ['A', 'B']) out[v].rate = out[v].sent ? out[v].replies / out[v].sent : 0;
+  return out;
+}
+
+// Returns 'A' or 'B' when one version clearly leads (both have at least
+// minPerVariant sends). Returns '' while the test is too close to call.
+function subjectLeader(prospects, minPerVariant) {
+  const min = Number.isFinite(Number(minPerVariant)) ? Number(minPerVariant) : 5;
+  const st = subjectStats(prospects);
+  if (st.A.sent < min || st.B.sent < min) return '';
+  if (st.A.replies === st.B.replies && st.A.sent === st.B.sent) return '';
+  if (st.B.rate > st.A.rate) return 'B';
+  if (st.A.rate > st.B.rate) return 'A';
+  return '';
+}
+
+// Subject version for the next lead. Use the leader when there is one.
+// Otherwise use the version with fewer leads, so both versions stay even.
+function nextSubjectVariant(prospects, minPerVariant) {
+  const leader = subjectLeader(prospects, minPerVariant);
+  if (leader) return leader;
+  let a = 0;
+  let b = 0;
+  for (const p of Array.isArray(prospects) ? prospects : []) {
+    if (!p) continue;
+    const v = String(p.subjectVariant || '').trim().toUpperCase();
+    if (v === 'A') a++;
+    else if (v === 'B') b++;
+  }
+  if (a < b) return 'A';
+  if (b < a) return 'B';
+  return 'A';
+}
+
+// ---------------------------------------------------------------- email text
+
 // Same text as followUpEmailFor() in public/app.js.
 function buildFollowUp(p, step, cfg) {
   const first = firstContactName(p.contact);
@@ -93,6 +222,8 @@ function buildFollowUp(p, step, cfg) {
     lines.push('');
     lines.push('Want a spot? Reply "yes" and I will set it up.');
   }
+  const book = bookingLine(cfg);
+  if (book) { lines.push(''); lines.push(book); }
   if (cfg.phone) { lines.push(''); lines.push('Any questions? Text me at ' + cfg.phone + '.'); }
   lines.push('');
   lines.push(cfg.name || 'Max Bouchard');
@@ -102,30 +233,107 @@ function buildFollowUp(p, step, cfg) {
   lines.push('Do not want more emails? Reply "stop" and I will not email you again.');
   return {
     to: String(p.email || '').trim(),
-    subject: 'Re: Missed calls at ' + String(p.company || ''),
+    subject: followUpSubjectFor(p),
     body: lines.join('\n'),
   };
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+// ---------------------------------------------------------------- reply checks
+
+// Drop quoted text and the old sign-off line from a reply, so "Reply stop" in
+// our own quoted email does not look like an opt-out from the lead.
+function stripQuoted(text) {
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*>/.test(line)) continue;
+    if (/^\s*On .+wrote:\s*$/i.test(line)) break;
+    if (/^\s*-{2,}\s*(Original Message|Forwarded message)\s*-{2,}/i.test(line)) break;
+    if (/^\s*--\s*$/.test(line)) break;
+    if (/Do not want more emails\?/i.test(line)) continue;
+    out.push(line);
+  }
+  return out.join('\n').trim();
 }
 
-function isDue(p, today) {
-  if (!p || p.status !== 'Emailed') return false;
-  if (!EMAIL_RE.test(String(p.email || '').trim())) return false;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.followUp || ''))) return false;
-  if (p.followUp > today) return false;
-  return (Number(p.autoFollowUps) || 0) < 2;
+// True when the lead asks us to stop emailing. "One-stop shop" and other
+// normal uses of "stop" do not match.
+function isOptOutText(text) {
+  const t = stripQuoted(text).toLowerCase();
+  if (!t) return false;
+  if (/\b(unsubscribe|remove me|take me off|opt me out|opt-out|opt out)\b/.test(t)) return true;
+  if (/\b(do not|don'?t|no longer)\s+(email|e-mail|contact|message|text|send)\b/.test(t)) return true;
+  if (/\b(stop|quit|end|cease)\s+(email|emails|e-mail|mail|mailing|sending|messaging|texting|contacting|contact)\b/.test(t)) return true;
+  if (/\bplease\s+(stop|remove)\b/.test(t)) return true;
+  if (/(^|\n)\s*(stop|remove|unsubscribe)\s*[.!]*\s*($|\n)/.test(t)) return true;
+  return false;
 }
 
-// True when the worker should watch this lead for a reply: the lead can
-// still get an automatic follow-up.
-function isWatched(p) {
-  if (!p || p.status !== 'Emailed') return false;
-  if (!EMAIL_RE.test(String(p.email || '').trim())) return false;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.followUp || ''))) return false;
-  return (Number(p.autoFollowUps) || 0) < 2;
+// Rule-based tag for a lead reply.
+function classifyReply(text) {
+  const raw = String(text || '');
+  const t = stripQuoted(raw).toLowerCase();
+  if (isOptOutText(raw)) return 'opt-out';
+  if (!t) return 'other';
+  if (/\b(not interested|no thanks|no thank you|not right now|not now|maybe later|later this year|later this month|next (month|quarter|year|week)|too busy|bad timing|reach out (later|in)|contact me (later|in)|circle back)\b/.test(t)) return 'not now';
+  if (/\b(yes|yeah|yep|yup|sure|interested|tell me more|send me more|more info|sounds good|let'?s talk|let'?s do it|book|set (it|this) up|sign me up|how do we start|i'?m in|count me in|call me|give me a call|available|when can you)\b/.test(t)) return 'interested';
+  if (/\?/.test(t) || /\b(what|how|when|where|why|who|price|pricing|cost|how much|fee|fees|does it|do you|can you|is it)\b/.test(t)) return 'question';
+  return 'other';
+}
+
+function cleanSnippet(text, max) {
+  return String(text || '').replace(/\s+/g, ' ').trim().slice(0, max || 500);
+}
+
+// Ready-to-edit reply kept on the lead and shown in the alert. Used when the
+// AI helper is off or fails.
+function buildReplyDraft(p, tag, cfg) {
+  const c = cfg || {};
+  const t = normTag(tag);
+  if (t === 'opt-out') return '';
+  const lead = p || {};
+  const first = firstContactName(lead.contact) || 'there';
+  const company = String(lead.company || '').trim();
+  const me = c.name || 'Max Bouchard';
+  const phone = c.phone || '';
+  const url = bookingUrl(c);
+  const origin = String(c.origin || '').replace(/\/+$/, '');
+  const demo = origin ? origin + '/phone' : '';
+  const book = url ? 'You can pick a time that works for you here: ' + url : '';
+  const lines = [];
+  lines.push('Hi ' + first + ',');
+  lines.push('');
+  if (t === 'interested') {
+    lines.push('Thanks for getting back to me' + (company ? ' about ' + company : '') + '. Great to hear you want to see how it works.');
+    lines.push('');
+    lines.push('It takes about 15 minutes. I will show you the missed-call text back and the AI voice pickup, and we can set up your LeadCatcher number the same day. What day and time works best for you?');
+    if (book) lines.push(book);
+    else if (demo) lines.push('You can also try the 2-minute demo first: ' + demo);
+  } else if (t === 'question') {
+    lines.push('Thanks for your question' + (company ? ' about ' + company : '') + '.');
+    lines.push('');
+    lines.push('LeadCatcher gives your shop a new number for customers to call. It rings your phone first. If you miss the call, the caller gets a text in under a minute, and the AI can answer and take the problem, name, and address. Setup is $199 for the first three shops (normal $400), then $249 a month. Try it for 14 days; if you do not like it, I refund the setup fee.');
+    lines.push('');
+    lines.push('I can answer the rest in a quick 15-minute call. What time works for you?');
+    if (book) lines.push(book);
+  } else if (t === 'not now') {
+    lines.push('Thanks for letting me know. I will not keep emailing you.');
+    lines.push('');
+    lines.push('If missed calls become a problem later, just reply here. The first three spots at $199 setup are open until they fill.');
+  } else {
+    lines.push('Thanks for your reply. I would be glad to help.');
+    lines.push('');
+    lines.push('LeadCatcher helps HVAC shops catch missed calls with a text back in under a minute and AI voice pickup. The first three shops get setup for $199 (normal $400), then $249 a month. Want to see a quick 15-minute demo?');
+    lines.push('');
+    lines.push('What time works for you?');
+    if (book) lines.push(book);
+  }
+  lines.push('');
+  lines.push('Thanks,');
+  lines.push(me);
+  if (phone) lines.push(phone);
+  return lines.join('\n').trim();
 }
 
 // Short email to the owner when a lead replies. Not a sales email.
@@ -133,19 +341,193 @@ function buildReplyAlert(p, cfg) {
   const email = String(p.email || '').trim();
   const company = String(p.company || '').trim() || 'A lead';
   const contact = String(p.contact || '').trim();
+  const tag = normTag(p.replyTag);
+  const label = tagLabel(tag);
   const lines = [];
   lines.push((contact ? contact + ' at ' : '') + company + ' replied to your email.');
+  lines.push('Tag: ' + label);
+  lines.push('');
+  const snippet = cleanSnippet(p.replySnippet, 400);
+  if (snippet) {
+    lines.push('Reply: "' + snippet + '"');
+    lines.push('');
+  }
+  if (tag === 'opt-out') {
+    lines.push('This lead asked you to stop. The worker added the address to the do-not-email list and stopped all automatic follow-ups.');
+  } else {
+    if (p.replyDraft) {
+      lines.push('Suggested answer (edit before you send):');
+      lines.push(String(p.replyDraft).trim());
+      lines.push('');
+    }
+    lines.push('The worker sent nothing to this lead and stopped its automatic follow-ups.');
+  }
   lines.push('');
   lines.push('From: ' + email);
   if (p.phone) lines.push('Phone: ' + String(p.phone).trim());
   lines.push('Read and answer in Gmail: https://mail.google.com/mail/u/0/#search/from%3A' + encodeURIComponent(email));
-  lines.push('');
-  lines.push('The worker sent nothing to this lead and stopped its automatic follow-ups.');
+  let subject;
+  if (tag === 'interested') subject = 'Hot lead replied: ' + company;
+  else if (tag === 'question') subject = 'Lead replied (question): ' + company;
+  else if (tag === 'not now') subject = 'Lead replied (not now): ' + company;
+  else if (tag === 'opt-out') subject = 'Lead replied (opt-out): ' + company;
+  else subject = 'Lead replied: ' + company;
   return {
     to: String(cfg.alertEmail || cfg.email || cfg.user || '').trim(),
-    subject: 'Lead replied: ' + company,
+    subject: subject,
     body: lines.join('\n'),
   };
+}
+
+// ---------------------------------------------------------------- weekly report
+
+function rateText(n, d) {
+  const den = Number(d) || 0;
+  if (!den) return '0%';
+  return Math.round(((Number(n) || 0) / den) * 100) + '%';
+}
+
+function emptyWeek() {
+  return { sent1: 0, sent2: 0, replies: 0, optOuts: 0, bounces: 0, errors: 0, tags: { interested: 0, question: 0, other: 0, 'not now': 0, 'opt-out': 0 } };
+}
+
+function sumHistory(history, fromDate, toDate) {
+  const out = emptyWeek();
+  for (const e of Array.isArray(history) ? history : []) {
+    const d = String((e && e.date) || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+    if (fromDate && d < fromDate) continue;
+    if (toDate && d > toDate) continue;
+    out.sent1 += Math.max(0, Number(e.sent1) || 0);
+    out.sent2 += Math.max(0, Number(e.sent2) || 0);
+    out.replies += Math.max(0, Number(e.replies) || 0);
+    out.optOuts += Math.max(0, Number(e.optOuts) || 0);
+    out.bounces += Math.max(0, Number(e.bounces) || 0);
+    out.errors += Math.max(0, Number(e.errors) || 0);
+    const tags = e.tags && typeof e.tags === 'object' ? e.tags : {};
+    for (const t of REPLY_TAGS) out.tags[t] += Math.max(0, Number(tags[t]) || 0);
+  }
+  return out;
+}
+
+// All-time reply rate by step. Step 0 is the first email (sent by hand),
+// step 1 is follow-up 1, step 2 is follow-up 2.
+function replyStats(prospects) {
+  const out = { emailed: 0, sent1: 0, sent2: 0, replies: { 0: 0, 1: 0, 2: 0 } };
+  for (const p of Array.isArray(prospects) ? prospects : []) {
+    if (!p || !/^\d{4}-\d{2}-\d{2}$/.test(String(p.emailedOn || ''))) continue;
+    out.emailed++;
+    const n = Math.max(0, Number(p.autoFollowUps) || 0);
+    if (n >= 1) out.sent1++;
+    if (n >= 2) out.sent2++;
+    if (isReplied(p)) out.replies[Math.min(2, n)]++;
+  }
+  return out;
+}
+
+// Send the weekly report on a weekday from 8:00 local time, at most once every
+// 7 days. It starts on the first run because there is no saved date yet.
+function weeklyReportDue(lastDate, local) {
+  if (!local || local.weekday === 'Sat' || local.weekday === 'Sun') return false;
+  if (local.hour < 8) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(lastDate || ''))) return true;
+  const diff = daysBetween(lastDate, local.date);
+  return Number.isFinite(diff) && diff >= 7;
+}
+
+function buildWeeklyReport(opts) {
+  const o = opts || {};
+  const local = o.local || localNow(new Date());
+  const today = local.date;
+  const from = addDays(today, -6);
+  const prospects = Array.isArray(o.prospects) ? o.prospects : [];
+  const history = Array.isArray(o.history) ? o.history : [];
+  const week = sumHistory(history, from, today);
+  let firstThisWeek = 0;
+  for (const p of prospects) {
+    const d = String((p && p.emailedOn) || '');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && d >= from && d <= today) firstThisWeek++;
+  }
+  const rs = replyStats(prospects);
+  const st = subjectStats(prospects);
+  const leader = subjectLeader(prospects);
+  const totalSent = firstThisWeek + week.sent1 + week.sent2;
+  const subject = 'LeadCatcher outreach week: ' + totalSent + ' emails, ' + week.replies + ' replies';
+  const lines = [];
+  lines.push('LeadCatcher outreach week (' + from + ' to ' + today + ')');
+  lines.push('');
+  lines.push('Sent this week:');
+  lines.push('- First emails: ' + firstThisWeek);
+  lines.push('- Follow-up 1: ' + week.sent1);
+  lines.push('- Follow-up 2: ' + week.sent2);
+  const tagBits = REPLY_TAGS.filter((t) => (week.tags[t] || 0) > 0).map((t) => week.tags[t] + ' ' + tagLabel(t).toLowerCase());
+  lines.push('');
+  lines.push('Replies this week: ' + week.replies + (tagBits.length ? ' (' + tagBits.join(', ') + ')' : ''));
+  lines.push('Opt-outs: ' + week.optOuts);
+  lines.push('Bad emails (bounces): ' + week.bounces);
+  lines.push('Errors: ' + week.errors);
+  lines.push('');
+  lines.push('Reply rate by step (all time):');
+  lines.push('- First email: ' + rs.replies[0] + ' of ' + rs.emailed + ' (' + rateText(rs.replies[0], rs.emailed) + ')');
+  lines.push('- Follow-up 1: ' + rs.replies[1] + ' of ' + rs.sent1 + ' (' + rateText(rs.replies[1], rs.sent1) + ')');
+  lines.push('- Follow-up 2: ' + rs.replies[2] + ' of ' + rs.sent2 + ' (' + rateText(rs.replies[2], rs.sent2) + ')');
+  lines.push('');
+  lines.push('Subject test (all time):');
+  lines.push('- A "Missed calls at ...": ' + st.A.sent + ' sent, ' + st.A.replies + ' replied (' + rateText(st.A.replies, st.A.sent) + ')');
+  lines.push('- B "Question about missed calls at ...": ' + st.B.sent + ' sent, ' + st.B.replies + ' replied (' + rateText(st.B.replies, st.B.sent) + ')');
+  if (leader) lines.push('Leading: version ' + leader + '. New leads get version ' + leader + '.');
+  else if (st.A.sent < 5 || st.B.sent < 5) lines.push('Leading: too early to tell. Each version needs at least 5 sends. New leads get the version with fewer sends.');
+  else lines.push('Leading: tie. New leads get the version with fewer sends.');
+  return {
+    subject: subject,
+    body: lines.join('\n'),
+    data: { from: from, to: today, firstThisWeek: firstThisWeek, week: week, stats: rs, subjectStats: st, leader: leader },
+  };
+}
+
+// ---------------------------------------------------------------- send loop
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function blockedSet(list) {
+  const set = new Set();
+  for (const x of Array.isArray(list) ? list : []) {
+    const e = String(x && typeof x === 'object' ? x.email : x || '').trim().toLowerCase();
+    if (e) set.add(e);
+  }
+  return set;
+}
+
+function isBlockedLead(p, blocked) {
+  if (!p) return true;
+  if (p.suppressed === true || p.emailBad === true) return true;
+  if (blocked && typeof blocked.has === 'function') {
+    return blocked.has(String(p.email || '').trim().toLowerCase());
+  }
+  return false;
+}
+
+function isDue(p, today, blocked) {
+  if (!p || p.status !== 'Emailed') return false;
+  if (isBlockedLead(p, blocked)) return false;
+  if (!EMAIL_RE.test(String(p.email || '').trim())) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.followUp || ''))) return false;
+  if (p.followUp > today) return false;
+  return (Number(p.autoFollowUps) || 0) < 2;
+}
+
+// True when the worker should check the inbox for a reply from this lead:
+// we emailed the lead, the address is good, and no reply is on record yet.
+// This also covers leads after follow-up 2, so late replies still alert.
+function isWatched(p, blocked) {
+  if (!p || p.status !== 'Emailed') return false;
+  if (isBlockedLead(p, blocked)) return false;
+  if (!EMAIL_RE.test(String(p.email || '').trim())) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.emailedOn || ''))) return false;
+  if (hasReplyRecord(p)) return false;
+  return true;
 }
 
 async function runFollowUps(opts) {
@@ -153,6 +535,7 @@ async function runFollowUps(opts) {
   const now = o.now instanceof Date ? o.now : new Date(o.now || Date.now());
   const cfg = o.cfg || {};
   const prospects = Array.isArray(o.prospects) ? o.prospects : [];
+  const blocked = blockedSet(o.suppressions);
   const local = localNow(now);
   const summary = {
     ok: true,
@@ -166,6 +549,9 @@ async function runFollowUps(opts) {
     sent: [],
     skipped: [],
     alerts: [],
+    replies: [],
+    optOuts: [],
+    bounces: [],
     errors: [],
     alertErrors: [],
     deferred: 0,
@@ -179,8 +565,10 @@ async function runFollowUps(opts) {
     followUp: p.followUp,
   });
 
+  const dueNow = () => prospects.filter((p) => isDue(p, local.date, blocked));
+
   if (o.dryRun) {
-    const due = prospects.filter((p) => isDue(p, local.date));
+    const due = dueNow();
     summary.dry = true;
     summary.due = due.length;
     summary.wouldSend = due.map(describe);
@@ -194,62 +582,20 @@ async function runFollowUps(opts) {
   const max = Number.isFinite(Number(o.maxPerRun)) ? Number(o.maxPerRun) : MAX_PER_RUN;
   const save = typeof o.save === 'function' ? o.save : function () {};
   const sendMail = o.sendMail;
-  const hasReply = o.hasReply;
+  const fetchMessages = o.fetchMessages;
   const findReplies = o.findReplies;
+  const hasReply = o.hasReply;
+  const findBounces = o.findBounces;
+  const assist = o.assist;
   if (typeof sendMail !== 'function') throw new Error('No mail sender');
 
-  // Reply watch: check the inbox for every lead that can still get an
-  // automatic follow-up. This runs every hour, also outside the send window,
-  // so the owner gets the alert fast. A found reply stops follow-ups for that
-  // lead and sends one short alert email to the owner.
-  const watched = prospects.filter(isWatched);
-  if (watched.length && (typeof findReplies === 'function' || typeof hasReply === 'function')) {
-    const sinceFor = (p) => (p.emailedOn ? addDays(p.emailedOn, -2) : '');
-    let replies = [];
-    try {
-      if (typeof findReplies === 'function') {
-        replies = await findReplies(watched.map((p) => ({ id: p.id, email: String(p.email || '').trim(), since: sinceFor(p) })));
-      } else {
-        for (const p of watched) {
-          if (await hasReply(String(p.email || '').trim(), sinceFor(p))) replies.push(p.email);
-        }
-      }
-    } catch (err) {
-      // Do not send follow-ups when the inbox check fails.
-      summary.errors.push({ id: '', company: '', error: String('Inbox check: ' + (err && err.message ? err.message : err)).slice(0, 200) });
-      summary.due = prospects.filter((p) => isDue(p, local.date)).length;
-      summary.deferred = summary.due;
-      return summary;
-    }
-    const replied = new Set();
-    for (const r of Array.isArray(replies) ? replies : []) {
-      const addr = typeof r === 'string' ? r : (r && (r.email || r.from));
-      if (addr) replied.add(String(addr).trim().toLowerCase());
-    }
-    for (const p of watched) {
-      if (!replied.has(String(p.email || '').trim().toLowerCase())) continue;
-      const step = (Number(p.autoFollowUps) || 0) + 1;
-      try {
-        // Do not follow up when the lead wrote to us. Keep the lead for a
-        // person to read, and stop the automatic dates for this lead.
-        const line = 'Auto follow-up ' + local.date + ': found a message from ' + p.email +
-          ' in the Gmail inbox. Nothing sent. Read the reply.';
-        p.notes = appendNote(p.notes, line, NOTES_MAX);
-        p.followUp = '';
-        p.lastAutoAt = now.toISOString();
-        p.updatedAt = now.toISOString();
-        await save(p);
-        summary.skipped.push({ id: p.id, company: p.company, to: p.email, step: step, reason: 'reply in inbox' });
-      } catch (err) {
-        summary.errors.push({
-          id: p.id,
-          company: p.company,
-          error: String(err && err.message ? err.message : err).slice(0, 200),
-        });
-        summary.due = prospects.filter((x) => isDue(x, local.date)).length;
-        summary.deferred = summary.due;
-        return summary;
-      }
+  const pendingAlerts = [];
+
+  // Send the reply alerts after the leads are saved. Warm leads go first.
+  async function flushAlerts() {
+    pendingAlerts.sort((a, b) => (tagRank(a.replyTag) - tagRank(b.replyTag)) || String(a.company || '').localeCompare(String(b.company || '')));
+    while (pendingAlerts.length) {
+      const p = pendingAlerts.shift();
       try {
         const alert = buildReplyAlert(p, cfg);
         if (!alert.to) throw new Error('No alert email address');
@@ -261,7 +607,7 @@ async function runFollowUps(opts) {
           subject: alert.subject,
           body: alert.body,
         });
-        summary.alerts.push({ id: p.id, company: p.company, to: alert.to });
+        summary.alerts.push({ id: p.id, company: p.company, to: alert.to, tag: normTag(p.replyTag) });
       } catch (err) {
         summary.alertErrors.push({
           id: p.id,
@@ -272,11 +618,218 @@ async function runFollowUps(opts) {
     }
   }
 
+  function failInbox(label, err) {
+    summary.errors.push({ id: '', company: '', error: String(label + ': ' + (err && err.message ? err.message : err)).slice(0, 200) });
+    summary.due = dueNow().length;
+    summary.deferred = summary.due;
+  }
+
+  const emailOf = (p) => String((p && p.email) || '').trim();
+  const sinceFor = (p) => {
+    if (p.replyAt) {
+      const rd = String(p.replyAt).slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(rd)) return addDays(rd, -1);
+    }
+    return p.emailedOn ? addDays(p.emailedOn, -2) : '';
+  };
+
+  // Every lead we emailed. We check all of them for opt-out words, and the
+  // ones without a reply on record for new replies.
+  const inboxTargets = prospects.filter((p) => p && p.status === 'Emailed' && !isBlockedLead(p, blocked) &&
+    EMAIL_RE.test(emailOf(p)) && /^\d{4}-\d{2}-\d{2}$/.test(String(p.emailedOn || '')));
+
+  let groups = [];
+  if (inboxTargets.length && (typeof fetchMessages === 'function' || typeof findReplies === 'function' || typeof hasReply === 'function')) {
+    try {
+      if (typeof fetchMessages === 'function') {
+        const raw = await fetchMessages(inboxTargets.map((p) => ({ id: p.id, email: emailOf(p), since: sinceFor(p) })));
+        for (const g of Array.isArray(raw) ? raw : []) {
+          const addr = String((g && (g.email || g.from)) || '').trim().toLowerCase();
+          if (!addr) continue;
+          groups.push({ email: addr, messages: Array.isArray(g.messages) ? g.messages : [] });
+        }
+      } else if (typeof findReplies === 'function') {
+        const raw = await findReplies(inboxTargets.map((p) => ({ id: p.id, email: emailOf(p), since: sinceFor(p) })));
+        for (const r of Array.isArray(raw) ? raw : []) {
+          const addr = String(typeof r === 'string' ? r : ((r && (r.email || r.from)) || '')).trim().toLowerCase();
+          if (addr) groups.push({ email: addr, messages: [{ text: '', from: addr }] });
+        }
+      } else {
+        for (const p of inboxTargets) {
+          if (await hasReply(emailOf(p), sinceFor(p))) groups.push({ email: emailOf(p).toLowerCase(), messages: [{ text: '', from: emailOf(p) }] });
+        }
+      }
+    } catch (err) {
+      // Do not send follow-ups when the inbox check fails.
+      failInbox('Inbox check', err);
+      return summary;
+    }
+  }
+
+  const byEmail = new Map();
+  for (const g of groups) byEmail.set(g.email, g.messages);
+  const handled = new Set();
+  let saveFailed = false;
+
+  function messageTexts(messages) {
+    return (Array.isArray(messages) ? messages : [])
+      .map((m) => String((m && (m.text || m.body || m.snippet)) || '').trim())
+      .filter(Boolean);
+  }
+
+  async function saveReplyOrOptOut(p, forceOptOut, messages) {
+    const email = emailOf(p);
+    const texts = messageTexts(messages);
+    const newestRaw = texts.length ? texts[texts.length - 1] : '';
+    const newestClean = stripQuoted(newestRaw) || newestRaw;
+    const optOutByText = forceOptOut || texts.some((t) => isOptOutText(t));
+    let tag = optOutByText ? 'opt-out' : classifyReply(newestClean);
+    let draft = '';
+    if (tag !== 'opt-out' && typeof assist === 'function') {
+      try {
+        const a = await assist({ id: p.id, company: p.company, contact: p.contact, email: email, phone: p.phone, message: newestClean.slice(0, 3000) });
+        if (a) {
+          const at = String(a.tag || '').trim().toLowerCase();
+          if (isReplyTag(at)) tag = at;
+          if (tag !== 'opt-out' && typeof a.draft === 'string' && a.draft.trim()) draft = a.draft.trim().slice(0, 1200);
+        }
+      } catch (err) {
+        // The helper is optional. Use the built-in tag and draft.
+      }
+    }
+    const isOptOut = forceOptOut || tag === 'opt-out';
+    if (isOptOut) tag = 'opt-out';
+    if (!isOptOut) draft = draft || buildReplyDraft(p, tag, cfg);
+    const replyAt = now.toISOString();
+    const snippet = cleanSnippet(newestClean, 500);
+    const step = (Number(p.autoFollowUps) || 0) + 1;
+    const prev = {
+      notes: p.notes, followUp: p.followUp, status: p.status,
+      replyAt: p.replyAt, replyTag: p.replyTag, replySnippet: p.replySnippet, replyDraft: p.replyDraft,
+      lastAutoAt: p.lastAutoAt, updatedAt: p.updatedAt,
+    };
+    try {
+      if (isOptOut) {
+        p.status = 'Do not call';
+        p.notes = appendNote(p.notes, 'Reply found ' + local.date + ' (opt-out). Lead asked to stop. Added to the do-not-email list. Follow-ups stopped.', NOTES_MAX);
+        summary.skipped.push({ id: p.id, company: p.company, to: email, step: step, reason: 'opted out' });
+        summary.optOuts.push({ id: p.id, company: p.company, to: email });
+      } else {
+        p.notes = appendNote(p.notes, 'Reply found ' + local.date + ' (' + tagLabel(tag).toLowerCase() + '). Read the reply. Follow-ups stopped.', NOTES_MAX);
+        summary.skipped.push({ id: p.id, company: p.company, to: email, step: step, reason: 'reply in inbox' });
+      }
+      p.followUp = '';
+      p.replyAt = replyAt;
+      p.replyTag = tag;
+      p.replySnippet = snippet;
+      p.replyDraft = isOptOut ? '' : draft;
+      p.lastAutoAt = replyAt;
+      p.updatedAt = replyAt;
+      await save(p);
+      summary.replies.push({ id: p.id, company: p.company, tag: tag });
+      pendingAlerts.push(p);
+      handled.add(p.id);
+      return true;
+    } catch (err) {
+      Object.assign(p, prev);
+      summary.errors.push({ id: p.id, company: p.company, error: String(err && err.message ? err.message : err).slice(0, 200) });
+      saveFailed = true;
+      return false;
+    }
+  }
+
+  // 1) Opt-out scan for every emailed lead, also leads with an earlier reply.
+  for (const p of inboxTargets) {
+    if (handled.has(p.id)) continue;
+    const msgs = byEmail.get(emailOf(p).toLowerCase());
+    if (!msgs || !msgs.length) continue;
+    if (!messageTexts(msgs).some((t) => isOptOutText(t))) continue;
+    const ok = await saveReplyOrOptOut(p, true, msgs);
+    if (!ok) break;
+  }
+
+  // 2) New replies for every lead without a reply on record.
+  if (!saveFailed) {
+    const watched = inboxTargets.filter((p) => isWatched(p, blocked) && !handled.has(p.id));
+    for (const p of watched) {
+      const msgs = byEmail.get(emailOf(p).toLowerCase());
+      if (!msgs || !msgs.length) continue;
+      const ok = await saveReplyOrOptOut(p, false, msgs);
+      if (!ok) break;
+    }
+  }
+
+  await flushAlerts();
+  if (saveFailed) {
+    summary.due = dueNow().length;
+    summary.deferred = summary.due;
+    return summary;
+  }
+
+  // 3) Bounce check: delivery failure notices since two weeks ago.
+  if (typeof findBounces === 'function') {
+    let bounceMsgs = [];
+    try {
+      const res = await findBounces(addDays(local.date, -14));
+      bounceMsgs = Array.isArray(res) ? res : [];
+    } catch (err) {
+      failInbox('Bounce check', err);
+      return summary;
+    }
+    if (bounceMsgs.length) {
+      const targets = new Map();
+      for (const p of prospects) {
+        if (!p || p.status !== 'Emailed' || isBlockedLead(p, blocked)) continue;
+        if (hasReplyRecord(p)) continue;
+        const key = emailOf(p).toLowerCase();
+        if (EMAIL_RE.test(key) && !targets.has(key)) targets.set(key, p);
+      }
+      for (const m of bounceMsgs) {
+        const text = String(typeof m === 'string' ? m : ((m && m.text) || ''));
+        if (!text) continue;
+        const found = new Set();
+        const re = /[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+        let mm;
+        while ((mm = re.exec(text))) found.add(mm[0].toLowerCase());
+        for (const addr of found) {
+          const p = targets.get(addr);
+          if (!p || handled.has(p.id)) continue;
+          const step = (Number(p.autoFollowUps) || 0) + 1;
+          const prev = { notes: p.notes, followUp: p.followUp, status: p.status, emailBad: p.emailBad, lastAutoAt: p.lastAutoAt, updatedAt: p.updatedAt };
+          try {
+            p.status = 'Bad email';
+            p.emailBad = true;
+            p.followUp = '';
+            p.notes = appendNote(p.notes, 'Email bounced ' + local.date + ' (the address was rejected). Follow-ups stopped. Check the email address.', NOTES_MAX);
+            p.lastAutoAt = now.toISOString();
+            p.updatedAt = now.toISOString();
+            await save(p);
+            summary.bounces.push({ id: p.id, company: p.company, to: emailOf(p) });
+            summary.skipped.push({ id: p.id, company: p.company, to: emailOf(p), step: step, reason: 'email bounced' });
+            handled.add(p.id);
+            targets.delete(addr);
+          } catch (err) {
+            Object.assign(p, prev);
+            summary.errors.push({ id: p.id, company: p.company, error: String(err && err.message ? err.message : err).slice(0, 200) });
+            saveFailed = true;
+            break;
+          }
+        }
+        if (saveFailed) break;
+      }
+      if (saveFailed) {
+        summary.due = dueNow().length;
+        summary.deferred = summary.due;
+        return summary;
+      }
+    }
+  }
+
   if (o.enforceWindow !== false && !summary.inWindow) {
     return summary;
   }
 
-  const due = prospects.filter((p) => isDue(p, local.date));
+  const due = dueNow();
   summary.due = due.length;
   let attempts = 0;
 
@@ -335,14 +888,38 @@ async function runFollowUps(opts) {
 module.exports = {
   TZ: TZ,
   MAX_PER_RUN: MAX_PER_RUN,
+  REPLY_TAGS: REPLY_TAGS,
   localNow: localNow,
   isSendWindow: isSendWindow,
   addDays: addDays,
+  daysBetween: daysBetween,
   firstContactName: firstContactName,
   appendNote: appendNote,
+  bookingUrl: bookingUrl,
+  bookingLine: bookingLine,
+  normTag: normTag,
+  isReplyTag: isReplyTag,
+  tagLabel: tagLabel,
+  tagRank: tagRank,
+  isReplied: isReplied,
+  subjectFor: subjectFor,
+  followUpSubjectFor: followUpSubjectFor,
+  subjectStats: subjectStats,
+  subjectLeader: subjectLeader,
+  nextSubjectVariant: nextSubjectVariant,
   buildFollowUp: buildFollowUp,
+  stripQuoted: stripQuoted,
+  isOptOutText: isOptOutText,
+  classifyReply: classifyReply,
+  buildReplyDraft: buildReplyDraft,
+  buildReplyAlert: buildReplyAlert,
+  replyStats: replyStats,
+  weeklyReportDue: weeklyReportDue,
+  sumHistory: sumHistory,
+  buildWeeklyReport: buildWeeklyReport,
+  sleep: sleep,
+  blockedSet: blockedSet,
   isDue: isDue,
   isWatched: isWatched,
-  buildReplyAlert: buildReplyAlert,
   runFollowUps: runFollowUps,
 };

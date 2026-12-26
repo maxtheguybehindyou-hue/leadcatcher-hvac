@@ -348,10 +348,451 @@ async function hasReplyFrom(opts) {
   return found.length > 0;
 }
 
+// ---------------------------------------------------------------- IMAP message fetch
+//
+// The reply-alert worker needs the text of a reply (to tag it, check for
+// opt-out words, and draft an answer) and the text of delivery failure
+// notices (to stop emailing a bad address). The helpers below open one IMAP
+// session, search, fetch full messages with BODY.PEEK[] (so mail stays
+// unread), and decode the MIME text with no npm packages.
+
+function createImapClient(socket) {
+  let buf = Buffer.alloc(0);
+  let units = [];
+  let waiter = null;
+  let dead = null;
+  let tagN = 0;
+
+  function settle() {
+    if (!waiter) return;
+    const re = new RegExp('^' + waiter.tag + ' (OK|NO|BAD)\\b', 'i');
+    for (const u of units) {
+      if (u.type === 'line' && re.test(u.text)) {
+        const w = waiter;
+        waiter = null;
+        const out = units;
+        units = [];
+        w.resolve(out);
+        return;
+      }
+    }
+  }
+
+  function addUnit(u) {
+    units.push(u);
+    settle();
+  }
+
+  function parse() {
+    while (true) {
+      const crlf = buf.indexOf('\r\n');
+      if (crlf < 0) break;
+      const lineText = buf.slice(0, crlf).toString('latin1');
+      const m = /\{(\d+)\}$/.exec(lineText);
+      if (m) {
+        const n = Number(m[1]);
+        // Wait for the literal bytes, plus at least 2 bytes after them
+        // (the closing ")" or the next CRLF).
+        if (buf.length < crlf + 2 + n + 2) break;
+        const data = buf.slice(crlf + 2, crlf + 2 + n);
+        buf = buf.slice(crlf + 2 + n);
+        addUnit({ type: 'line', text: lineText });
+        addUnit({ type: 'lit', data: data });
+      } else {
+        buf = buf.slice(crlf + 2);
+        addUnit({ type: 'line', text: lineText });
+      }
+    }
+  }
+
+  function fail(err) {
+    if (!dead) dead = err;
+    if (waiter) {
+      const w = waiter;
+      waiter = null;
+      w.reject(dead);
+    }
+  }
+
+  socket.on('data', (chunk) => {
+    buf = Buffer.concat([buf, Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'latin1')]);
+    parse();
+  });
+  socket.on('error', (err) => fail(err));
+  socket.on('close', () => fail(new Error('Mail server closed the connection')));
+
+  function send(text) {
+    if (dead) return Promise.reject(dead);
+    if (waiter) return Promise.reject(new Error('Mailbox check is busy'));
+    const tag = 'a' + (++tagN);
+    return new Promise((resolve, reject) => {
+      waiter = { tag: tag, resolve: function (u) { resolve({ tag: tag, units: u }); }, reject: reject };
+      try {
+        socket.write(tag + ' ' + text + '\r\n');
+      } catch (err) {
+        waiter = null;
+        reject(err);
+        return;
+      }
+      parse();
+    });
+  }
+
+  function lastLine(list) {
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].type === 'line') return list[i].text;
+    return '';
+  }
+
+  async function command(text, label) {
+    const r = await send(text);
+    const last = lastLine(r.units);
+    if (!new RegExp('^' + r.tag + ' OK\\b', 'i').test(last)) {
+      throw new Error((label || 'Mailbox command') + ' failed: ' + last.slice(0, 120));
+    }
+    return r.units;
+  }
+
+  return {
+    login: async function (user, pass) {
+      try {
+        await command('LOGIN ' + imapQuote(user) + ' ' + imapQuote(pass), 'Gmail sign-in');
+      } catch (err) {
+        if (/sign-in failed/i.test(String(err && err.message || ''))) throw new Error('Gmail inbox sign-in failed (check the App Password)');
+        throw err;
+      }
+    },
+    examine: function () {
+      return command('EXAMINE "INBOX"', 'Gmail inbox open');
+    },
+    search: async function (criteria) {
+      const list = await command('UID SEARCH ' + criteria, 'Gmail inbox search');
+      const uids = [];
+      for (const u of list) {
+        if (u.type !== 'line') continue;
+        const m = /^\* SEARCH\b(.*)$/i.exec(u.text);
+        if (!m) continue;
+        for (const tok of m[1].trim().split(/\s+/)) if (/^\d+$/.test(tok)) uids.push(Number(tok));
+      }
+      return Array.from(new Set(uids)).sort((a, b) => a - b);
+    },
+    fetch: async function (uids) {
+      const out = new Map();
+      const all = (Array.isArray(uids) ? uids : []).map(Number).filter((n) => n > 0);
+      for (let i = 0; i < all.length; i += 10) {
+        const chunk = all.slice(i, i + 10);
+        const list = await command('UID FETCH ' + chunk.join(',') + ' (UID BODY.PEEK[])', 'Gmail inbox fetch');
+        let cur = null;
+        const records = [];
+        for (const u of list) {
+          if (u.type === 'line') {
+            if (/^\* \d+ FETCH\b/i.test(u.text)) {
+              cur = { lines: [u.text], lit: null };
+              records.push(cur);
+            } else if (cur) {
+              cur.lines.push(u.text);
+            }
+          } else if (u.type === 'lit' && cur && cur.lit === null) {
+            cur.lit = u.data;
+          }
+        }
+        for (const r of records) {
+          const m = /\bUID (\d+)/i.exec(r.lines.join(' '));
+          if (m && r.lit !== null) out.set(Number(m[1]), r.lit);
+        }
+      }
+      return out;
+    },
+    close: function () {
+      try {
+        socket.write('z LOGOUT\r\n');
+        socket.end();
+      } catch (e) {}
+      setTimeout(() => { try { socket.destroy(); } catch (e) {} }, 2000).unref();
+    },
+  };
+}
+
+function decodeCharset(buf, charset) {
+  const cs = String(charset || 'utf-8').trim().toLowerCase().replace(/^"|"$/g, '') || 'utf-8';
+  try {
+    if (cs === 'utf8' || cs === 'utf-8' || cs === 'us-ascii' || cs === 'ascii') return new TextDecoder('utf-8').decode(buf);
+    return new TextDecoder(cs).decode(buf);
+  } catch (e) {
+    return buf.toString('utf8');
+  }
+}
+
+function decodeHeaderWords(value) {
+  return String(value || '').replace(/=\?([^?]+)\?([bBqQ])\?([^?]*)\?=/g, function (m, cs, enc, data) {
+    try {
+      let bytes;
+      if (enc.toUpperCase() === 'B') {
+        bytes = Buffer.from(data.replace(/\s+/g, ''), 'base64');
+      } else {
+        const t = data.replace(/_/g, ' ');
+        const out = [];
+        for (let i = 0; i < t.length; i++) {
+          if (t[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(t.slice(i + 1, i + 3))) {
+            out.push(parseInt(t.slice(i + 1, i + 3), 16));
+            i += 2;
+          } else {
+            out.push(t.charCodeAt(i) & 0xff);
+          }
+        }
+        bytes = Buffer.from(out);
+      }
+      return decodeCharset(bytes, cs);
+    } catch (e) {
+      return m;
+    }
+  });
+}
+
+function splitHeadersBody(buf) {
+  let idx = buf.indexOf(Buffer.from('\r\n\r\n'));
+  let sepLen = 4;
+  if (idx < 0) {
+    idx = buf.indexOf(Buffer.from('\n\n'));
+    sepLen = 2;
+  }
+  if (idx < 0) return { headerBuf: buf, bodyBuf: Buffer.alloc(0) };
+  return { headerBuf: buf.slice(0, idx), bodyBuf: buf.slice(idx + sepLen) };
+}
+
+function parseHeaders(buf) {
+  const text = buf.toString('latin1').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const headers = {};
+  let last = '';
+  for (const line of text.split('\n')) {
+    if (/^[ \t]/.test(line) && last) {
+      headers[last] += ' ' + line.trim();
+      continue;
+    }
+    const m = /^([^\s:]+):[ \t]*(.*)$/.exec(line);
+    if (!m) continue;
+    last = m[1].toLowerCase();
+    headers[last] = m[2];
+  }
+  return headers;
+}
+
+function parseContentType(value) {
+  const raw = String(value || '') || 'text/plain';
+  const bits = raw.split(';');
+  const type = bits.shift().trim().toLowerCase() || 'text/plain';
+  const params = {};
+  for (const p of bits) {
+    const m = /^\s*([^=\s]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))\s*$/.exec(p);
+    if (m) params[m[1].toLowerCase()] = m[2] !== undefined ? m[2].replace(/\\(.)/g, '$1') : String(m[3] || '').trim();
+  }
+  return { type: type, params: params };
+}
+
+function parseEntity(buf, depth) {
+  const hb = splitHeadersBody(buf);
+  const headers = parseHeaders(hb.headerBuf);
+  const ct = parseContentType(headers['content-type']);
+  const cte = String(headers['content-transfer-encoding'] || '').trim().toLowerCase();
+  const entity = { headers: headers, type: ct.type, params: ct.params, cte: cte, bodyBuf: hb.bodyBuf, parts: [] };
+  if (ct.type.startsWith('multipart/') && ct.params.boundary && depth < 6) {
+    const raw = hb.bodyBuf.toString('latin1');
+    const segs = raw.split('--' + ct.params.boundary);
+    for (let i = 1; i < segs.length; i++) {
+      let seg = segs[i];
+      if (seg.startsWith('--')) break;
+      if (seg.startsWith('\r\n')) seg = seg.slice(2);
+      else if (seg.startsWith('\n')) seg = seg.slice(1);
+      seg = seg.replace(/\r?\n$/, '');
+      if (!seg.trim()) continue;
+      entity.parts.push(parseEntity(Buffer.from(seg, 'latin1'), depth + 1));
+    }
+  }
+  return entity;
+}
+
+function decodeTransfer(buf, cte) {
+  if (cte === 'base64') {
+    const s = buf.toString('latin1').replace(/[^A-Za-z0-9+/=]/g, '');
+    try { return Buffer.from(s, 'base64'); } catch (e) { return Buffer.alloc(0); }
+  }
+  if (cte === 'quoted-printable') {
+    const s = buf.toString('latin1');
+    const out = [];
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === '=') {
+        const next = s.slice(i + 1, i + 3);
+        if (/^[0-9A-Fa-f]{2}$/.test(next)) { out.push(parseInt(next, 16)); i += 2; continue; }
+        if (s[i + 1] === '\r' && s[i + 2] === '\n') { i += 2; continue; }
+        if (s[i + 1] === '\n') { i += 1; continue; }
+      }
+      out.push(s.charCodeAt(i) & 0xff);
+    }
+    return Buffer.from(out);
+  }
+  return buf;
+}
+
+function decodeEntities(s) {
+  return String(s || '').replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, function (m, name) {
+    const n = name.toLowerCase();
+    if (n === 'nbsp') return ' ';
+    if (n === 'amp') return '&';
+    if (n === 'lt') return '<';
+    if (n === 'gt') return '>';
+    if (n === 'quot') return '"';
+    if (n === 'apos' || n === '#39') return "'";
+    if (/^#x[0-9a-f]+$/.test(n)) { try { return String.fromCodePoint(parseInt(n.slice(2), 16)); } catch (e) { return ' '; } }
+    if (/^#\d+$/.test(n)) { try { return String.fromCodePoint(parseInt(n.slice(1), 10)); } catch (e) { return ' '; } }
+    return ' ';
+  });
+}
+
+function leafText(entity) {
+  const decoded = decodeCharset(decodeTransfer(entity.bodyBuf, entity.cte), entity.params.charset || 'utf-8');
+  let text = decoded;
+  if (entity.type === 'text/html') {
+    text = text
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/p>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ');
+    text = decodeEntities(text);
+  }
+  return text.replace(/\r\n?/g, '\n');
+}
+
+function collectTextParts(entity, out) {
+  if (entity.parts && entity.parts.length) {
+    for (const part of entity.parts) collectTextParts(part, out);
+    return;
+  }
+  if (entity.type.startsWith('text/') || entity.type === 'message/delivery-status') {
+    const text = leafText(entity).trim();
+    if (text) out.push({ type: entity.type, text: text });
+  }
+}
+
+// Turn a raw RFC 822 message into { from, subject, date, text }.
+function parseMessage(raw) {
+  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw || ''), 'latin1');
+  const top = parseEntity(buf.slice(0, Math.min(buf.length, 300000)), 0);
+  const parts = [];
+  collectTextParts(top, parts);
+  const plain = parts.filter((x) => x.type === 'text/plain').map((x) => x.text).join('\n\n');
+  const html = parts.filter((x) => x.type === 'text/html').map((x) => x.text).join('\n\n');
+  const dsn = parts.filter((x) => x.type === 'message/delivery-status').map((x) => x.text).join('\n\n');
+  let text = plain || html || dsn;
+  // Delivery failure details carry the failed address (Final-Recipient).
+  if (dsn && text.indexOf(dsn) < 0) text = (text ? text + '\n\n' : '') + dsn;
+  return {
+    from: decodeHeaderWords(top.headers.from || ''),
+    subject: decodeHeaderWords(top.headers.subject || ''),
+    date: top.headers.date || '',
+    text: String(text || '').slice(0, 8000),
+  };
+}
+
+// For each { email, since } in items: find messages from that address in the
+// Gmail inbox since the date (YYYY-MM-DD) and fetch up to maxPerSender (2)
+// of the newest ones. Returns [{ email, messages: [{ uid, from, subject, date, text }] }].
+async function fetchMessagesFrom(opts) {
+  const o = opts || {};
+  const user = headerSafe(o.user);
+  const pass = String(o.pass || '');
+  if (!user || !pass) throw new Error('Gmail inbox check is not set up');
+  const items = [];
+  const seen = new Set();
+  for (const it of Array.isArray(o.items) ? o.items : []) {
+    const from = headerSafe(it && it.email);
+    const key = from.toLowerCase();
+    if (!ADDR_RE.test(from) || seen.has(key)) continue;
+    seen.add(key);
+    items.push({ email: from, since: imapDate(it.since) });
+  }
+  if (!items.length) return [];
+  const maxPer = Math.max(1, Math.min(5, Number(o.maxPerSender) || 2));
+  const socket = await connectTls(o.host || IMAP_HOST, o.port || IMAP_PORT, o.timeoutMs);
+  const client = createImapClient(socket);
+  try {
+    await client.login(user, pass);
+    await client.examine();
+    const groups = [];
+    for (const item of items) {
+      const criteria = (item.since ? 'SINCE ' + item.since + ' ' : '') + 'FROM ' + imapQuote(item.email);
+      const uids = await client.search(criteria);
+      if (!uids.length) continue;
+      const take = uids.slice(-maxPer);
+      const fetched = await client.fetch(take);
+      const messages = [];
+      for (const uid of take) {
+        const raw = fetched.get(uid);
+        if (!raw) continue;
+        const msg = parseMessage(raw);
+        msg.uid = uid;
+        messages.push(msg);
+      }
+      if (messages.length) groups.push({ email: item.email, messages: messages });
+    }
+    return groups;
+  } finally {
+    client.close();
+  }
+}
+
+// Find Gmail delivery failure notices (bounces) since a date (YYYY-MM-DD).
+// Returns [{ uid, from, subject, date, text }]. The worker matches the failed
+// address in the text against the leads it emailed.
+async function findBounceMessages(opts) {
+  const o = opts || {};
+  const user = headerSafe(o.user);
+  const pass = String(o.pass || '');
+  if (!user || !pass) throw new Error('Gmail inbox check is not set up');
+  const since = imapDate(o.since || '');
+  const socket = await connectTls(o.host || IMAP_HOST, o.port || IMAP_PORT, o.timeoutMs);
+  const client = createImapClient(socket);
+  try {
+    await client.login(user, pass);
+    await client.examine();
+    const prefix = since ? 'SINCE ' + since + ' ' : '';
+    const queries = [
+      prefix + 'FROM "mailer-daemon@googlemail.com"',
+      prefix + 'FROM "mailer-daemon@google.com"',
+      prefix + 'FROM "Mail Delivery Subsystem"',
+      prefix + 'SUBJECT "Delivery Status Notification"',
+      prefix + 'SUBJECT "Mail delivery failed"',
+    ];
+    const uidSet = new Set();
+    for (const q of queries) {
+      const uids = await client.search(q);
+      for (const u of uids) uidSet.add(u);
+    }
+    const take = Array.from(uidSet).sort((a, b) => a - b).slice(-10);
+    if (!take.length) return [];
+    const fetched = await client.fetch(take);
+    const out = [];
+    for (const uid of take) {
+      const raw = fetched.get(uid);
+      if (!raw) continue;
+      const msg = parseMessage(raw);
+      msg.uid = uid;
+      out.push(msg);
+    }
+    return out;
+  } finally {
+    client.close();
+  }
+}
+
 module.exports = {
   sendMail: sendMail,
   findRepliesFrom: findRepliesFrom,
   hasReplyFrom: hasReplyFrom,
+  fetchMessagesFrom: fetchMessagesFrom,
+  findBounceMessages: findBounceMessages,
+  parseMessage: parseMessage,
+  createImapClient: createImapClient,
   buildMessage: buildMessage,
   imapDate: imapDate,
 };

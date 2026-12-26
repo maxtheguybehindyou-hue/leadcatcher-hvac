@@ -624,3 +624,20 @@ details.panel > summary { cursor: pointer; }
   .keep-card .drawer-head { padding: 14px; }
   .keep-number-label input { max-width: none; }
 }
+
+/* Worker status, subject test, and the Replies tab */
+.worker-status { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 0; padding: 8px 10px; border-radius: 9px; background: #f1f5f9; border: 1px solid var(--line); font-size: 13px; }
+.worker-status .dot { width: 8px; height: 8px; border-radius: 50%; background: #16a34a; display: inline-block; flex: none; }
+.worker-status.stale { background: #fef3c7; border-color: #fcd34d; color: #7c2d12; }
+.worker-status.stale .dot { background: #b45309; }
+.subject-test { margin: 10px 0 0; padding: 8px 10px; border-radius: 9px; background: #f8fafc; border: 1px solid var(--line); font-size: 13px; }
+.subject-test .subj-line { margin-top: 4px; }
+.replies-list { display: grid; gap: 12px; }
+.reply-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: #fff; }
+.reply-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.reply-head h3 { margin: 0; font-size: 16px; }
+.reply-meta { margin: 6px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.reply-snippet { margin: 10px 0 0; padding: 10px 12px; background: #f8fafc; border-left: 3px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+.reply-draft { width: 100%; margin-top: 4px; font: inherit; font-size: 13px; line-height: 1.45; border: 1px solid var(--line); border-radius: 9px; padding: 10px; resize: vertical; background: #fff; color: var(--ink); }
+.reply-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.reply-empty { color: var(--muted); margin: 0; }

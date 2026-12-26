@@ -12,6 +12,7 @@
  *   GMAIL_USER           sender Gmail address (default bigspider235@gmail.com)
  *   GMAIL_APP_PASSWORD   Gmail App Password (GitHub repo secret)
  *   ALERT_EMAIL          reply alert address (optional; default GMAIL_USER)
+ *   BOOKING_URL          call booking link for emails and reply drafts (optional)
  *   SALES_NAME, SALES_EMAIL, SALES_PHONE, SALES_ADDRESS   sign-off (optional)
  *   OUTREACH_TZ          clock for the send window (optional)
  */
@@ -32,6 +33,7 @@ const CFG = {
   phone: process.env.SALES_PHONE || '250-207-5571',
   address: process.env.SALES_ADDRESS || '4820 Forbidden Plateau Road',
   alertEmail: process.env.ALERT_EMAIL || GMAIL_USER,
+  bookingUrl: process.env.BOOKING_URL || '',
 };
 
 async function appFetch(path, method, body) {
@@ -49,7 +51,18 @@ async function appFetch(path, method, body) {
 // Save the worker's changes for one lead. Try three times before giving up:
 // if a send goes out and the save fails, the next run could send again.
 async function saveProspect(p) {
-  const body = { notes: p.notes, followUp: p.followUp, autoFollowUps: p.autoFollowUps, lastAutoAt: p.lastAutoAt };
+  const body = {
+    notes: p.notes,
+    followUp: p.followUp,
+    autoFollowUps: p.autoFollowUps,
+    lastAutoAt: p.lastAutoAt,
+    status: p.status,
+    replyAt: p.replyAt,
+    replyTag: p.replyTag,
+    replySnippet: p.replySnippet,
+    replyDraft: p.replyDraft,
+    emailBad: p.emailBad === true,
+  };
   let lastErr;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -63,21 +76,75 @@ async function saveProspect(p) {
   throw lastErr;
 }
 
+function tagCounts(replies) {
+  const out = { interested: 0, question: 0, other: 0, 'not now': 0, 'opt-out': 0 };
+  for (const r of Array.isArray(replies) ? replies : []) {
+    const t = outreach.normTag(r && r.tag);
+    out[t] = (out[t] || 0) + 1;
+  }
+  return out;
+}
+
 async function main() {
   if (!DASH_KEY) throw new Error('DASHBOARD_KEY is not set');
   if (!GMAIL_APP_PASSWORD) throw new Error('GMAIL_APP_PASSWORD is not set');
   const state = await appFetch('/api/state');
   const prospects = Array.isArray(state.prospects) ? state.prospects : [];
+  const suppressions = Array.isArray(state.suppressions) ? state.suppressions : [];
+  const ocfg = (state.config && state.config.outreach) || {};
   const summary = await outreach.runFollowUps({
     prospects: prospects,
+    suppressions: suppressions,
     cfg: CFG,
     now: new Date(),
     sendMail: mailer.sendMail,
-    findReplies: function (items) {
-      return mailer.findRepliesFrom({ user: GMAIL_USER, pass: GMAIL_APP_PASSWORD, items: items });
+    fetchMessages: function (items) {
+      return mailer.fetchMessagesFrom({ user: GMAIL_USER, pass: GMAIL_APP_PASSWORD, items: items });
+    },
+    findBounces: function (since) {
+      return mailer.findBounceMessages({ user: GMAIL_USER, pass: GMAIL_APP_PASSWORD, since: since });
+    },
+    assist: function (info) {
+      return appFetch('/api/outreach/assist', 'POST', info);
     },
     save: saveProspect,
   });
+
+  // Weekly report: one short email each week, sent by the same worker.
+  let weeklyDate = '';
+  let weeklyError = '';
+  const local = outreach.localNow(new Date());
+  try {
+    if (outreach.weeklyReportDue(ocfg.lastWeekly || '', local)) {
+      const report = outreach.buildWeeklyReport({
+        prospects: prospects,
+        history: Array.isArray(ocfg.history) ? ocfg.history : [],
+        local: local,
+      });
+      await mailer.sendMail({
+        user: CFG.user,
+        pass: CFG.pass,
+        fromName: CFG.name || '',
+        to: CFG.alertEmail,
+        subject: report.subject,
+        body: report.body,
+      });
+      weeklyDate = local.date;
+    }
+  } catch (err) {
+    weeklyError = String(err && err.message ? err.message : err).slice(0, 200);
+  }
+
+  const counts = {
+    sent1: summary.sent.filter((s) => s.step === 1).length,
+    sent2: summary.sent.filter((s) => s.step === 2).length,
+    replies: summary.replies.length,
+    optOuts: summary.optOuts.length,
+    bounces: summary.bounces.length,
+    tags: tagCounts(summary.replies),
+  };
+  const errorCount = summary.errors.length + summary.alertErrors.length + (weeklyError ? 1 : 0);
+
   try {
     await appFetch('/api/outreach/result', 'POST', {
       at: summary.at,
@@ -87,9 +154,11 @@ async function main() {
       due: summary.due,
       sent: summary.sent.length,
       skipped: summary.skipped.length,
-      errors: summary.errors.length + summary.alertErrors.length,
+      errors: errorCount,
+      counts: counts,
       deferred: summary.deferred,
       message: summary.message || '',
+      weeklyDate: weeklyDate,
     });
   } catch (err) {
     console.error('Could not save the run summary to the app: ' + (err && err.message ? err.message : err));
@@ -105,13 +174,18 @@ async function main() {
     due: summary.due,
     sent: summary.sent.map((s) => ({ id: s.id, step: s.step })),
     skipped: summary.skipped.map((s) => ({ id: s.id, reason: s.reason })),
-    alerts: summary.alerts.map((a) => ({ id: a.id, to: a.to })),
+    alerts: summary.alerts.map((a) => ({ id: a.id, to: a.to, tag: a.tag })),
+    replies: summary.replies.map((r) => ({ id: r.id, tag: r.tag })),
+    optOuts: summary.optOuts.map((o) => ({ id: o.id })),
+    bounces: summary.bounces.map((b) => ({ id: b.id })),
     errors: summary.errors.map((e) => ({ id: e.id, error: e.error })),
     alertErrors: summary.alertErrors.map((e) => ({ id: e.id, error: e.error })),
+    weekly: weeklyError ? 'error: ' + weeklyError : (weeklyDate ? 'sent ' + weeklyDate : 'not due'),
     deferred: summary.deferred,
     message: summary.message || undefined,
   }));
-  if (summary.errors.length || summary.alertErrors.length) process.exitCode = 1;
+  if (errorCount) process.exitCode = 1;
+  if (weeklyError) console.error('Weekly report failed: ' + weeklyError);
 }
 
 main().catch((err) => {
