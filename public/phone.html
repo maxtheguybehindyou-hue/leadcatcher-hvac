@@ -220,11 +220,13 @@
       var busy = false;
       var voiceStarted = false;
       var callDone = false;
-      var ringTimer = null;
       var speakBtn = null;
+      var speakJob = 0;
+      var speakTimer = null;
       var tts = ('speechSynthesis' in window) ? window.speechSynthesis : null;
       var voices = [];
       var voiceWarned = false;
+      var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
       var QUICK = {
         sms: ['My furnace stopped working', 'I smell gas', 'Mike', '123 Main St', "Yes, it's urgent"],
         voice: ['My furnace stopped working', 'I smell gas', 'Mike', '123 Main St']
@@ -239,17 +241,27 @@
         try { tts.addEventListener('voiceschanged', loadVoices); } catch (e) { tts.onvoiceschanged = loadVoices; }
       }
 
-      function pickVoice() {
+      // Pick a clear English voice. Local voices start at once and work
+      // without a network link, so try them before online voices.
+      function pickVoice(preferOnline) {
         if (!voices.length) loadVoices();
         var en = voices.filter(function (v) { return /^en([-_]|$)/i.test(v.lang || ''); });
-        var prefs = ['Samantha', 'Google US English', 'Microsoft Aria', 'Aria', 'Jenny', 'Google UK English Female', 'Karen', 'Moira', 'Zira', 'Female'];
-        for (var i = 0; i < prefs.length; i++) {
-          for (var j = 0; j < en.length; j++) {
-            if (String(en[j].name || '').toLowerCase().indexOf(prefs[i].toLowerCase()) !== -1) return en[j];
+        var local = en.filter(function (v) { return !!v.localService; });
+        var online = en.filter(function (v) { return !v.localService; });
+        var pools = preferOnline ? [online, local] : [local, online];
+        var prefs = ['Samantha', 'Aria', 'Jenny', 'Zira', 'Google US English', 'Google UK English Female', 'Karen', 'Moira', 'Female'];
+        for (var p = 0; p < pools.length; p++) {
+          var pool = pools[p];
+          if (!pool.length) continue;
+          for (var i = 0; i < prefs.length; i++) {
+            for (var j = 0; j < pool.length; j++) {
+              if (String(pool[j].name || '').toLowerCase().indexOf(prefs[i].toLowerCase()) !== -1) return pool[j];
+            }
           }
+          for (var k = 0; k < pool.length; k++) if (/en[-_](CA|US)/i.test(pool[k].lang || '')) return pool[k];
+          return pool[0];
         }
-        for (var k = 0; k < en.length; k++) if (/en[-_](CA|US)/i.test(en[k].lang || '')) return en[k];
-        return en[0] || voices[0] || null;
+        return voices[0] || null;
       }
 
       function newSid() {
@@ -267,7 +279,7 @@
         return d;
       }
 
-      function addBot(text, shouldSpeak) {
+      function addBot(text, shouldSpeak, fromTap) {
         var d = add('bot', text);
         var play = null;
         if (mode === 'voice' && tts) {
@@ -282,7 +294,7 @@
           scrollThread();
         }
         if (mode === 'voice' && shouldSpeak) {
-          if (tts) speak(text, play);
+          if (tts) speak(text, play, !fromTap);
           else if (!voiceWarned) {
             voiceWarned = true;
             add('sys', 'This browser cannot play audio. Read the replies below.');
@@ -291,9 +303,30 @@
         return d;
       }
 
+      function setPlayState(btn, on) {
+        if (!btn) return;
+        btn.classList.toggle('playing', !!on);
+        btn.textContent = on ? 'Speaking…' : '▶ Play';
+      }
+
+      function clearSpeakTimer() {
+        if (speakTimer) { clearTimeout(speakTimer); speakTimer = null; }
+      }
+
+      function voiceHelp() {
+        callStatus();
+        if (voiceWarned) return;
+        voiceWarned = true;
+        loadVoices();
+        if (!voices.length) add('sys', 'No voice came out. This browser has no built-in voice. Open this page in Chrome, Edge, or Safari.');
+        else add('sys', 'No voice came out. Tap ▶ Play again and check that the sound is on.');
+      }
+
       function stopSpeak() {
-        if (tts) { try { tts.cancel(); } catch (e) {} }
-        if (speakBtn) { speakBtn.classList.remove('playing'); speakBtn.textContent = '▶ Play'; speakBtn = null; }
+        speakJob++;
+        clearSpeakTimer();
+        if (tts) { try { if (tts.speaking || tts.pending) tts.cancel(); } catch (e) {} }
+        if (speakBtn) { setPlayState(speakBtn, false); speakBtn = null; }
       }
 
       function callStatus() {
@@ -301,34 +334,103 @@
         $('phStatus').textContent = callDone ? 'Call ended · lead saved' : (voiceStarted ? 'On call · the AI listens on a real call' : 'Missed call · the AI answers');
       }
 
-      function speak(text, btn) {
+      // auto = true for a reply that plays by itself after the network reply.
+      // A browser may block that without a new tap. In that case the ▶ Play
+      // button stays ready and no error note is added.
+      function speak(text, btn, auto) {
         if (!tts || mode !== 'voice') return;
-        try { tts.cancel(); } catch (e) {}
-        if (speakBtn && speakBtn !== btn) { speakBtn.classList.remove('playing'); speakBtn.textContent = '▶ Play'; }
+        var body = String(text || '').trim();
+        if (!body) return;
+        var job = ++speakJob;
+        clearSpeakTimer();
+        if (speakBtn && speakBtn !== btn) setPlayState(speakBtn, false);
         speakBtn = btn || null;
-        if (speakBtn) { speakBtn.classList.add('playing'); speakBtn.textContent = 'Speaking…'; }
-        var u = new SpeechSynthesisUtterance(String(text));
-        var v = pickVoice();
-        if (v) u.voice = v;
-        u.lang = (v && v.lang) || 'en-US';
-        u.rate = 1;
-        u.pitch = 1;
-        u.volume = 1;
-        u.onstart = function () { if (mode === 'voice') $('phStatus').textContent = 'AI answered · speaking…'; };
-        u.onend = function () {
-          if (speakBtn !== btn) return;
-          if (speakBtn) { speakBtn.classList.remove('playing'); speakBtn.textContent = '▶ Play'; }
-          speakBtn = null;
-          callStatus();
-        };
-        u.onerror = function () {
-          if (speakBtn !== btn) return;
-          if (speakBtn) { speakBtn.classList.remove('playing'); speakBtn.textContent = '▶ Play'; }
-          speakBtn = null;
-          callStatus();
-        };
-        if (mode === 'voice') $('phStatus').textContent = 'AI answered · speaking…';
-        try { tts.speak(u); } catch (e) {}
+        setPlayState(speakBtn, true);
+        $('phStatus').textContent = 'AI answered · speaking…';
+
+        // Try local voices first, then online voices, then the browser default.
+        var picks = [pickVoice(false)];
+        var online = pickVoice(true);
+        if (online && (!picks[0] || online.name !== picks[0].name)) picks.push(online);
+        picks.push(null);
+        var stage = 0;
+
+        function fail() {
+          clearSpeakTimer();
+          if (speakBtn === btn) { setPlayState(btn, false); speakBtn = null; }
+          if (auto) callStatus();
+          else voiceHelp();
+        }
+
+        function nextStage() {
+          if (stage + 1 >= picks.length) { fail(); return; }
+          stage++;
+          try { tts.cancel(); } catch (e) {}
+          setTimeout(function () { attempt(); }, 120);
+        }
+
+        function attempt() {
+          if (job !== speakJob || mode !== 'voice') return;
+          clearSpeakTimer();
+          var u = new SpeechSynthesisUtterance(body);
+          var v = picks[stage];
+          if (v) u.voice = v;
+          u.lang = (v && v.lang) || 'en-US';
+          u.rate = 1;
+          u.pitch = 1;
+          u.volume = 1;
+          var started = false;
+          u.onstart = function () {
+            if (job !== speakJob) return;
+            started = true;
+            voiceWarned = false;
+            clearSpeakTimer();
+            if (mode === 'voice') $('phStatus').textContent = 'AI answered · speaking…';
+          };
+          u.onend = function () {
+            if (job !== speakJob) return;
+            clearSpeakTimer();
+            if (speakBtn === btn) { setPlayState(btn, false); speakBtn = null; }
+            callStatus();
+          };
+          u.onerror = function (ev) {
+            if (job !== speakJob) return;
+            var kind = ev && ev.error ? String(ev.error) : '';
+            if (kind === 'interrupted' || kind === 'canceled') return;
+            started = true;
+            // "not-allowed" means the browser wants a fresh tap. Other errors
+            // can come from one voice, so try the next voice.
+            if (kind === 'not-allowed') fail();
+            else nextStage();
+          };
+          try {
+            tts.speak(u);
+          } catch (e) {
+            nextStage();
+            return;
+          }
+          // Some browsers drop an utterance and fire no event. If no sound
+          // starts soon, move to the next voice.
+          speakTimer = setTimeout(function () {
+            speakTimer = null;
+            if (job !== speakJob || started || mode !== 'voice') return;
+            if (btn && speakBtn !== btn) return;
+            nextStage();
+          }, 2000);
+        }
+
+        // Chrome can drop the speech when cancel() and speak() run back to
+        // back. Cancel only when something is playing, and let it finish first.
+        var busy = false;
+        try { busy = !!(tts.speaking || tts.pending); } catch (e) {}
+        if (busy) {
+          try { tts.cancel(); } catch (e) {}
+          if (isIOS) attempt(false);
+          else setTimeout(function () { attempt(false); }, 120);
+        } else {
+          try { if (tts.paused) tts.resume(); } catch (e) {}
+          attempt(false);
+        }
       }
 
       function voiceInputOn() {
@@ -392,7 +494,7 @@
         busy = false;
         voiceStarted = false;
         callDone = false;
-        if (ringTimer) { clearTimeout(ringTimer); ringTimer = null; }
+        voiceWarned = false;
         stopSpeak();
         $('phSend').disabled = false;
         $('phInput').disabled = false;
@@ -414,25 +516,20 @@
         }
       }
 
+      // Answer at once on the tap. iPhone and iPad only play speech that
+      // starts inside the tap handler, so the greeting cannot wait on a timer.
       function startVoiceCall() {
-        if (mode !== 'voice' || voiceStarted) return;
+        if (mode !== 'voice' || voiceStarted || !cfg) return;
         voiceStarted = true;
         var card = $('phStartCard');
         if (card) card.remove();
-        $('phStatus').textContent = 'Ringing…';
-        add('sys', 'Ringing…');
-        ringTimer = setTimeout(function () {
-          ringTimer = null;
-          if (mode !== 'voice' || !cfg) return;
-          add('sys', 'The AI answers the call');
-          $('phInput').disabled = false;
-          $('phSend').disabled = false;
-          renderQuick();
-          $('phStatus').textContent = 'On call · the AI listens on a real call';
-          addBot(cfg.voiceGreeting, true);
-          if (!tts) callStatus();
-          try { $('phInput').focus(); } catch (e) {}
-        }, 700);
+        add('sys', 'The AI answers the call');
+        $('phInput').disabled = false;
+        $('phSend').disabled = false;
+        renderQuick();
+        $('phStatus').textContent = 'On call · the AI listens on a real call';
+        addBot(cfg.voiceGreeting, true, true);
+        try { $('phInput').focus(); } catch (e) {}
       }
 
       function send(text) {
